@@ -9,6 +9,12 @@ public enum Shell {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
     }
 
+    /// A script for the user's terminal. Adds the usual tool folders, because a login shell doesn't read .zshrc, where many people set PATH.
+    public static func script(_ command: String, tool: String) -> String {
+        let extra = (find(tool).map { ($0 as NSString).deletingLastPathComponent + ":" } ?? "") + toolPath
+        return "#!/bin/zsh -l\nrm -f -- \"$0\"\nexport PATH=\"$PATH:\"\(quote(extra))\n\(command)\n"
+    }
+
     static let toolPath: String = {
         let h = NSHomeDirectory()
         return ["\(h)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(h)/.bun/bin", "\(h)/.npm-global/bin",

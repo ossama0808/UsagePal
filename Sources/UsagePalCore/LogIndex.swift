@@ -14,8 +14,8 @@ public struct DayUsage: Hashable, Sendable {
 }
 
 public struct SessionRecord: Identifiable, Hashable, Sendable {
-    public init(id: String, provider: Provider, home: String, path: String, title: String?, cwd: String?, branch: String?, startedAt: Date, lastAt: Date, prompts: Int, tools: Int, lastPrompt: String?, inTurn: Bool, archived: Bool, background: Bool) {
-        self.id = id; self.provider = provider; self.home = home; self.path = path; self.title = title; self.cwd = cwd; self.branch = branch; self.startedAt = startedAt; self.lastAt = lastAt; self.prompts = prompts; self.tools = tools; self.lastPrompt = lastPrompt; self.inTurn = inTurn; self.archived = archived; self.background = background
+    public init(id: String, provider: Provider, home: String, path: String, title: String?, cwd: String?, branch: String?, startedAt: Date, lastAt: Date, prompts: Int, tools: Int, lastPrompt: String?, inTurn: Bool, archived: Bool, background: Bool, limitNote: String? = nil) {
+        self.id = id; self.provider = provider; self.home = home; self.path = path; self.title = title; self.cwd = cwd; self.branch = branch; self.startedAt = startedAt; self.lastAt = lastAt; self.prompts = prompts; self.tools = tools; self.lastPrompt = lastPrompt; self.inTurn = inTurn; self.archived = archived; self.background = background; self.limitNote = limitNote
     }
     public var id: String
     public var provider: Provider
@@ -32,6 +32,8 @@ public struct SessionRecord: Identifiable, Hashable, Sendable {
     public var inTurn: Bool
     public var archived: Bool
     public var background: Bool
+    /// What the tool said when a usage limit stopped this session. Nil once it has gone on.
+    public var limitNote: String?
 
     public var project: String { cwd.map { ($0 as NSString).lastPathComponent } ?? "Unknown folder" }
     public var displayTitle: String { title ?? lastPrompt.map { String($0.prefix(60)) } ?? project }
@@ -64,6 +66,7 @@ public actor LogIndex {
           started REAL, last REAL, prompts INTEGER, tools INTEGER, last_prompt TEXT, in_turn INTEGER, background INTEGER, archived INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS sessions_last ON sessions(last);
         """)
+        try? db.exec("ALTER TABLE sessions ADD COLUMN limit_note TEXT") // fails harmlessly when it is already there
     }
 
     // MARK: Reading
@@ -76,6 +79,9 @@ public actor LogIndex {
         var started: Double?, last: Double?
         var parent: String?, forkedAt: Double?
         var inTurn = false, subagent = false, background = false
+        var limitNote: String?
+        /// Files read by an older version lack this key, so they no longer decode and are read again once.
+        var format2 = true
     }
 
     /// Returns true when anything changed.
@@ -148,11 +154,11 @@ public actor LogIndex {
     private func saveSession(_ s: FileState, _ a: Account, _ path: String) throws {
         guard let id = s.session, let started = s.started, let last = s.last, !s.subagent else { return }
         try db.run("""
-        INSERT INTO sessions(id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,background) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO sessions(id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,background,limit_note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET path=excluded.path, title=COALESCE(excluded.title,title), cwd=excluded.cwd, branch=excluded.branch,
           started=MIN(started,excluded.started), last=excluded.last, prompts=excluded.prompts, tools=excluded.tools,
-          last_prompt=excluded.last_prompt, in_turn=excluded.in_turn, background=excluded.background, archived=CASE WHEN excluded.last>last THEN 0 ELSE archived END
-        """, [id, a.provider.rawValue, a.directory, path, s.title, s.cwd, s.branch, started, last, s.prompts, s.tools, s.lastPrompt, s.inTurn ? 1 : 0, s.background ? 1 : 0])
+          last_prompt=excluded.last_prompt, in_turn=excluded.in_turn, background=excluded.background, limit_note=excluded.limit_note, archived=CASE WHEN excluded.last>last THEN 0 ELSE archived END
+        """, [id, a.provider.rawValue, a.directory, path, s.title, s.cwd, s.branch, started, last, s.prompts, s.tools, s.lastPrompt, s.inTurn ? 1 : 0, s.background ? 1 : 0, s.limitNote])
     }
 
     private static func has(_ b: UnsafeRawBufferPointer, _ needle: StaticString) -> Bool {
@@ -197,8 +203,14 @@ public actor LogIndex {
             guard !t.isEmpty, !t.hasPrefix("<"), !t.hasPrefix("[Request interrupted") else { return }
             s.prompts += 1
             s.lastPrompt = String(t.prefix(300))
+            s.limitNote = nil
         case "assistant":
             touch(&s, ts)
+            if o["isSidechain"] as? Bool != true {
+                let limited = o["isApiErrorMessage"] as? Bool == true && o["error"] as? String == "rate_limit"
+                let said = ((o["message"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String
+                s.limitNote = limited ? String((said ?? "Usage limit reached").prefix(200)) : nil
+            }
             guard let m = o["message"] as? [String: Any], let model = m["model"] as? String, model != "<synthetic>",
                   let id = m["id"] as? String, let u = m["usage"] as? [String: Any], let ts else { return }
             s.tools += (m["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "tool_use" }.count
@@ -232,8 +244,10 @@ public actor LogIndex {
         case "event_msg":
             touch(&s, ts)
             switch p["type"] as? String {
-            case "task_started": s.inTurn = true
-            case "task_complete", "turn_aborted": s.inTurn = false
+            case "task_started": s.inTurn = true; s.limitNote = nil
+            case "task_complete", "turn_aborted":
+                s.inTurn = false
+                if let e = p["error"] as? [String: Any], e["codex_error_info"] as? String == "usage_limit_exceeded" { s.limitNote = "You've hit your Codex usage limit" }
             case "user_message":
                 if let m = (p["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
                     s.prompts += 1
@@ -296,6 +310,22 @@ public actor LogIndex {
         return out
     }
 
+    public enum ShareBy: String, CaseIterable, Sendable { case session, project, model }
+    /// Who used an account since a moment: each part's share of 1, largest first. The key is a session id, a folder or a model.
+    /// Services don't publish how they count towards a limit, so the API price of the work stands in for it.
+    public func shares(home: String, since: Date, by: ShareBy, model: String? = nil) throws -> [(key: String, title: String?, share: Double)] {
+        let key = switch by { case .session: "u.session"; case .project: "s.cwd"; case .model: "u.model" }
+        var out: [(key: String, title: String?, share: Double)] = []
+        try db.run("""
+        SELECT IFNULL(\(key),''), COALESCE(MAX(s.title), MAX(SUBSTR(s.last_prompt,1,60)), MAX(s.cwd)),
+          SUM(COALESCE(u.cost, (u.input+u.write5m+u.write1h)*5e-6 + u.cache_read*5e-7 + u.output*25e-6)) c
+        FROM usage u LEFT JOIN sessions s ON s.id=u.session
+        WHERE u.home=? AND u.ts>=? AND (?3 IS NULL OR u.model LIKE '%'||?3||'%') GROUP BY 1 ORDER BY c DESC
+        """, [home, since, model]) { r in out.append((r.string(0) ?? "", r.string(1), r.double(2) ?? 0)) }
+        let total = out.reduce(0) { $0 + $1.share }
+        return total > 0 ? out.map { ($0.key, $0.title, $0.share / total) } : []
+    }
+
     public func usage(session: String) throws -> SessionUsage {
         var u = SessionUsage()
         try db.run("""
@@ -315,13 +345,13 @@ public actor LogIndex {
         var out: [SessionRecord] = []
         let q = "%" + search.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
         try db.run("""
-        SELECT id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,archived,background FROM sessions
+        SELECT id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,archived,background,limit_note FROM sessions
         WHERE (archived=0 OR ?1) AND (background=0 OR ?4) AND (?5 IS NULL OR id=?5) AND (IFNULL(title,'')||' '||IFNULL(cwd,'')||' '||IFNULL(branch,'')||' '||IFNULL(last_prompt,'')) LIKE ?2 ESCAPE '\\'
         ORDER BY last DESC LIMIT ?3
         """, [includeArchived ? 1 : 0, q, limit, includeBackground ? 1 : 0, id]) { r in
             guard let id = r.string(0), let p = Provider(rawValue: r.string(1) ?? ""), let s = r.date(7), let l = r.date(8) else { return }
             out.append(SessionRecord(id: id, provider: p, home: r.string(2) ?? "", path: r.string(3) ?? "", title: r.string(4), cwd: r.string(5), branch: r.string(6),
-                                     startedAt: s, lastAt: l, prompts: r.int(9), tools: r.int(10), lastPrompt: r.string(11), inTurn: r.int(12) == 1, archived: r.int(13) == 1, background: r.int(14) == 1))
+                                     startedAt: s, lastAt: l, prompts: r.int(9), tools: r.int(10), lastPrompt: r.string(11), inTurn: r.int(12) == 1, archived: r.int(13) == 1, background: r.int(14) == 1, limitNote: r.string(15)))
         }
         return out
     }

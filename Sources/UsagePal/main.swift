@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var panel: KeyPanel!
     private var cards: KeyPanel!
     private var settings: NSWindow?
+    private var whatsNew: NSWindow?
+    var previousVersion: String?
     private var clickMonitor: Any?
     private var closedAt = Date.distantPast
 
@@ -56,6 +58,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         observeCards()
         if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() } }
         if CommandLine.arguments.contains("--settings") { showSettings() }
+        if CommandLine.arguments.contains("--whatsnew") { showWhatsNew(after: "0") }
+        if !store.demo {
+            observeShortcut()
+            if let p = previousVersion, p != WhatsNew.current { showWhatsNew(after: p) }
+            UserDefaults.standard.set(WhatsNew.current, forKey: "lastVersion")
+        }
+    }
+
+    private func observeShortcut() {
+        let s = withObservationTracking { store.shortcut } onChange: { [weak self] in Task { @MainActor in self?.observeShortcut() } }
+        store.shortcutTaken = !HotKey.set(s) { [weak self] in self?.toggle() }
+    }
+
+    /// Shown once after an update, and from Settings.
+    private func showWhatsNew(after v: String) {
+        let notes = WhatsNew.notes(after: v)
+        guard !notes.isEmpty else { return }
+        whatsNew?.close()
+        let w = NSWindow(contentViewController: NSHostingController(rootView: WhatsNewView(notes: notes) { [weak self] in self?.whatsNew?.close() }))
+        w.title = "What's new in UsagePal"
+        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.setContentSize(NSSize(width: 540, height: 640))
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isMovableByWindowBackground = true
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.center()
+        whatsNew = w
+        applyMode()
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        w.makeKeyAndOrderFront(nil)
     }
 
     func applicationWillTerminate(_ n: Notification) { store.shutDown() }
@@ -92,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func applyMode() {
         let a = Look.shared.mode.appearance
-        for w in [panel, cards, settings] as [NSWindow?] { w?.appearance = a }
+        for w in [panel, cards, settings, whatsNew] as [NSWindow?] { w?.appearance = a }
     }
 
     // MARK: Menu bar
@@ -168,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func showSettings() {
         hide()
         if settings == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store, updates: updates)))
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store, updates: updates, showNotes: { [weak self] in self?.showWhatsNew(after: "0") })))
             w.title = "UsagePal Settings"
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             w.titlebarAppearsTransparent = true
@@ -186,7 +221,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         settings?.makeKeyAndOrderFront(nil)
     }
 
-    func windowWillClose(_ n: Notification) { if n.object as? NSWindow === settings { NSApp.setActivationPolicy(.accessory) } }
+    func windowWillClose(_ n: Notification) {
+        let w = n.object as? NSWindow
+        if w === whatsNew { whatsNew = nil } // drops its animation too
+        if (w === settings && whatsNew == nil) || (w !== settings && settings?.isVisible != true) { NSApp.setActivationPolicy(.accessory) }
+    }
 }
 
 // Treat a terminate signal as a normal quit, so hooks are removed and a waiting update is installed.
@@ -202,7 +241,9 @@ if !CommandLine.arguments.contains("--demo"), let id = Bundle.main.bundleIdentif
     if let u = other.bundleURL { NSWorkspace.shared.open(u) }
     exit(0)
 }
+let previousVersion = WhatsNew.previousVersion()
 let delegate = MainActor.assumeIsolated { AppDelegate() }
+MainActor.assumeIsolated { delegate.previousVersion = previousVersion }
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
 app.run()

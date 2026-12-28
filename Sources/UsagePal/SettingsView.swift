@@ -86,6 +86,7 @@ private struct Footnote: ViewModifier {
 struct SettingsView: View {
     @Bindable var store: Store
     var updates: Updates
+    var showNotes: () -> Void
     @State private var pane = CommandLine.arguments.firstIndex(of: "--pane").flatMap { i in CommandLine.arguments.dropFirst(i + 1).first }.flatMap(Pane.init) ?? .general
 
     var body: some View {
@@ -143,12 +144,13 @@ struct SettingsView: View {
             Choice("Show limits as", $store.showLeft, [(false, "Used"), (true, "Left")])
             Choice("Menu bar shows", $store.menuBarAccount,
                    [("session", "Session limit"), ("auto", "The fullest limit")] + store.accounts.map { ($0.id, store.name($0)) } + [("none", "Icon only")])
+            ShortcutRow(store: store)
             LoginToggle()
             Toggle(isOn: $store.showBackground) {
                 Text("Show background sessions")
                 Text("Sessions started by plugins and scripts. Their usage always counts.").foregroundStyle(Color.secondaryInk)
             }
-            UpdatesSection(updates: updates)
+            UpdatesSection(updates: updates, showNotes: showNotes)
         }
     }
 

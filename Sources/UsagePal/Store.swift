@@ -19,11 +19,11 @@ struct LiveSession: Identifiable, Hashable {
 enum Route: Hashable { case now, sessions, history, account(String), session(String) }
 
 enum NoticeKind: String, CaseIterable, Identifiable {
-    case runningLow, limitReached, permission, question, turnFinished, sessionEnded
+    case runningLow, limitReached, continued, permission, question, turnFinished, sessionEnded
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .runningLow: "Running low"; case .limitReached: "Limit reached"; case .permission: "Permission requests"
+        case .runningLow: "Running low"; case .limitReached: "Limit reached"; case .continued: "Continued after a reset"; case .permission: "Permission requests"
         case .question: "Questions"; case .turnFinished: "Turn finished"; case .sessionEnded: "Session ended"
         }
     }
@@ -31,6 +31,7 @@ enum NoticeKind: String, CaseIterable, Identifiable {
         switch self {
         case .runningLow: "A limit is on course to run out before it resets."
         case .limitReached: "A limit is fully used."
+        case .continued: "A session you left waiting has gone on."
         case .permission: "A session asks before running something."
         case .question: "A session asks you to choose."
         case .turnFinished: "A session has finished its work and waits for you."
@@ -39,7 +40,7 @@ enum NoticeKind: String, CaseIterable, Identifiable {
     }
     var symbol: String {
         switch self {
-        case .runningLow: "exclamationmark.triangle"; case .limitReached: "xmark.octagon"; case .permission: "hand.raised"
+        case .runningLow: "exclamationmark.triangle"; case .limitReached: "xmark.octagon"; case .continued: "play.circle"; case .permission: "hand.raised"
         case .question: "questionmark.bubble"; case .turnFinished: "checkmark.circle"; case .sessionEnded: "moon"
         }
     }
@@ -78,6 +79,12 @@ final class Store {
     var showBackground = false { didSet { defaults.set(showBackground, forKey: "showBackground"); Task { await reloadSessions() } } }
     var answerPrompts = false { didSet { if answerPrompts != oldValue { defaults.set(answerPrompts, forKey: "answerPrompts"); applyHooks() } } }
     var approvalOfferHidden = false { didSet { defaults.set(approvalOfferHidden, forKey: "approvalOfferHidden") } }
+    /// Sessions to continue once when their limit resets.
+    var autoContinue: Set<String> = [] { didSet { save(autoContinue, "autoContinue") } }
+    var handoffFor: String?
+    var shortcut: Shortcut? = .standard { didSet { if !demo { defaults.set((try? JSONEncoder().encode(shortcut)) ?? Data(), forKey: "shortcut") } } }
+    var shortcutTaken = false
+    @ObservationIgnored var lastResetCheck = Date.distantPast
     var mutedNotices: Set<String> = [] { didSet { save(mutedNotices, "mutedNotices") } }
 
     @ObservationIgnored let demo: Bool
@@ -97,6 +104,8 @@ final class Store {
         showBackground = defaults.bool(forKey: "showBackground")
         approvalOfferHidden = defaults.bool(forKey: "approvalOfferHidden")
         mutedNotices = load("mutedNotices") ?? []
+        autoContinue = load("autoContinue") ?? []
+        if defaults.data(forKey: "shortcut") != nil { shortcut = load("shortcut") } // saved as empty when cleared
         paused = load("paused") ?? []
         accounts = load("accounts") ?? Provider.allCases.map(Account.standard).filter { FileManager.default.fileExists(atPath: $0.directory) }
         if let d = FileManager.default.contents(atPath: Self.statesFile), let s = try? JSONDecoder().decode([String: AccountState].self, from: d) { states = s }
@@ -190,6 +199,28 @@ final class Store {
         } else if let d = today.first?.day, d != Self.dayKey(now) { today = [] }
         await reloadSessions()
         firstIndexDone = true
+        await checkAutoContinue()
+    }
+
+    func shares(_ a: Account, _ l: LimitWindow, _ by: LogIndex.ShareBy) async -> [(key: String, title: String?, share: Double)] {
+        if demo {
+            switch by {
+            case .session: return [("1", "Checkout tests", 0.46), ("2", "Payment webhook retry", 0.31), ("3", "Docs cleanup", 0.18), ("4", "Upgrade dependencies", 0.05)]
+            case .project: return [("/Users/me/shop", nil, 0.51), ("/Users/me/api", nil, 0.31), ("/Users/me/site", nil, 0.18)]
+            case .model: return [("claude-opus-5-6", nil, 0.88), ("claude-haiku-5-5", nil, 0.12)]
+            }
+        }
+        guard let start = l.startedAt else { return [] }
+        return (try? await index?.shares(home: a.directory, since: start, by: by, model: l.model)) ?? []
+    }
+    /// Unlike `session`, tells "not there" apart from "couldn't read".
+    func sessionIfKnown(_ id: String) async -> SessionRecord? {
+        guard let index else { return nil }
+        do {
+            let s = try await index.session(id: id)
+            if s == nil { autoContinue.remove(id) }
+            return s
+        } catch { return nil }
     }
 
     /// History days are stored as Gregorian dates, whatever calendar the Mac shows.
@@ -383,15 +414,7 @@ final class Store {
         NSPasteboard.general.setString(LiveSessions.resumeCommand(s), forType: .string)
     }
 
-    /// Opens a small script in the default terminal: works everywhere and needs no Automation permission.
-    func resume(_ s: SessionRecord) {
-        let f = AppFiles.directory + "/resume.command"
-        do {
-            try "#!/bin/zsh -l\n\(LiveSessions.resumeCommand(s))\n".write(toFile: f, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f)
-            NSWorkspace.shared.open(URL(fileURLWithPath: f))
-        } catch { problem = "Couldn't open a terminal: \(error.localizedDescription)" }
-    }
+    func resume(_ s: SessionRecord) { Task { await runInTerminal(LiveSessions.resumeCommand(s), s.provider) } }
 
     func canShowApp(_ session: String?) -> Bool { sessions.first { $0.id == session }?.pid != nil }
     func showApp(_ session: String?) {
@@ -421,6 +444,13 @@ final class Store {
         sessions = [s("1", .claude, "Payment webhook retry", "api", .needsYou, 40), s("2", .codex, "Checkout tests", "shop", .working, 720), s("3", .claude, "Docs cleanup", "site", .working, 180),
                     s("4", .claude, "Upgrade dependencies", "shop", .idle, 1500), s("5", .codex, "Fix login redirect", "api", .ended, 30000)]
         requests = [PermissionRequest(provider: .claude, session: "1", cwd: "/Users/me/api", tool: "Bash", input: Data(#"{"command":"npm run migrate -- --env staging"}"#.utf8))]
+        if CommandLine.arguments.contains("--limited") {
+            requests = []
+            sessions[3].record.limitNote = "You've hit your 5-hour limit"
+            autoContinue = ["4"]
+            states[accounts[0].id]?.snapshot?.limits[0].usedPercent = 100
+        }
+        if CommandLine.arguments.contains("--handoff") { handoffFor = "1" }
         if CommandLine.arguments.contains("--ask") { requests = [] }
         if CommandLine.arguments.contains("--long") {
             let c = (1...30).map { "echo step \($0)" }.joined(separator: "\\n")

@@ -39,6 +39,11 @@ public struct LimitWindow: Codable, Hashable, Identifiable, Sendable {
         self.duration = duration
     }
 
+    /// When the current window began, if one is running.
+    public var startedAt: Date? { resetsAt.flatMap { r in duration.map { r.addingTimeInterval(-$0) } } }
+    /// The model a limit is for, when it covers only one.
+    public var model: String? { id.range(of: "weekly_scoped:").map { String(id[$0.upperBound...]) } }
+
     /// The whole number to show, rounded the way Anthropic rounds it (13.9 is 14). "Left" is taken from it, so the two always add up to 100.
     public func percent(left: Bool = false) -> Int {
         let used = Int(min(max(usedPercent, 0), 100).rounded())

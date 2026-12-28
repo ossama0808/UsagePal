@@ -13,6 +13,7 @@ import SwiftUI
 
 struct UpdatesSection: View {
     var updates: Updates
+    var showNotes: () -> Void
     @State private var auto = false
     var body: some View {
         if let u = updates.controller?.updater {
@@ -21,7 +22,10 @@ struct UpdatesSection: View {
                     .onAppear { auto = u.automaticallyChecksForUpdates && u.automaticallyDownloadsUpdates }
                     .onChange(of: auto) { _, v in u.automaticallyChecksForUpdates = v; u.automaticallyDownloadsUpdates = v }
                 LabeledContent("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")") {
-                    Button("Check for updates") { NSApp.activate(); u.checkForUpdates() }
+                    HStack {
+                        Button("What's new", action: showNotes)
+                        Button("Check for updates") { NSApp.activate(); u.checkForUpdates() }
+                    }
                 }
             }
         }

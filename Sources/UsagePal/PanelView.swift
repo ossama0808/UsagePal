@@ -166,6 +166,13 @@ struct NowView: View {
             ForEach(store.accounts) { a in
                 Button { store.route = .account(a.id) } label: { AccountCard(store: store, account: a) }.buttonStyle(.plain)
             }
+            let stopped = store.stoppedSessions
+            if !stopped.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionTitle("Stopped by a limit", trailing: stopped.count > 3 ? "\(stopped.count)" : nil)
+                    ForEach(stopped.prefix(3)) { s in LimitStopCard(store: store, session: s, showTitle: true) { store.handoffFor = s.id; store.route = .session(s.id) } }
+                }
+            }
             if !store.answerPrompts, !store.approvalOfferHidden, !store.accounts.isEmpty {
                 Card {
                     Text("Answer permission prompts from here").fontWeight(.semibold)
@@ -446,11 +453,14 @@ struct SessionView: View {
                     Label("\(st.label), last active \(Fmt.ago(s.lastAt, now: store.now))", systemImage: st.symbol).foregroundStyle(st.color)
                 }
                 ForEach(store.requests.filter { $0.session == id }.prefix(1)) { r in Card { RequestView(store: store, request: r).id(r.id) } }
+                if store.handoffFor == id, let t = store.handoffTarget(s) { HandoffCard(store: store, session: s, target: t) { store.handoffFor = nil } }
+                else { LimitStopCard(store: store, session: s) { store.handoffFor = id } }
                 HStack {
                     if live?.pid != nil { Button("Show terminal") { store.showApp(id) } } else { Button("Resume") { store.resume(s) }.help("Opens this session in your terminal") }
                     Button(copied ? "Copied" : "Copy command") { store.copyResume(s); copied = true }
                     Spacer()
                     Menu("More actions") {
+                        if let t = store.handoffTarget(s) { Button("Continue in \(t.provider.name)…") { store.handoffFor = id } }
                         Button("Show transcript in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)]) }
                         Button(s.archived ? "Unarchive" : "Archive") { store.archive(s) }.keyboardShortcut("e")
                         if live?.status ?? .ended == .ended { Button("Move to Trash", role: .destructive) { store.trash(s) }.keyboardShortcut(.delete) }
@@ -543,6 +553,7 @@ struct AccountView: View {
             ForEach(st?.snapshot?.limits ?? []) { l in Card { LimitView(store: store, account: account, limit: l, large: true) } }
             Text("The ring marks how much of the window has passed. Hatching shows where use is heading by the reset.")
                 .font(.system(size: 12)).foregroundStyle(Color.secondaryInk).fixedSize(horizontal: false, vertical: true)
+            UsedByView(store: store, account: account)
             SectionTitle("Today, all \(account.provider.name) accounts")
             Card {
                 Fact("Tokens", Fmt.tokens(today.reduce(0) { $0 + $1.tokens }))
