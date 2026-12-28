@@ -111,6 +111,7 @@ final class Store {
         if let d = FileManager.default.contents(atPath: Self.statesFile), let s = try? JSONDecoder().decode([String: AccountState].self, from: d) { states = s }
         for (id, s) in states { for l in s.snapshot?.limits ?? [] { lastPace[id + l.id] = Pace(l).status } }
         do { index = try LogIndex(path: AppFiles.directory + "/history.db") } catch { problem = "UsagePal can't open its history file. Limits still work. (\(error))" }
+        removeOldScripts()
         startServer()
         answerPrompts = defaults.bool(forKey: "answerPrompts") // didSet doesn't run here, so apply below
         if answerPrompts { applyHooks() }

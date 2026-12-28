@@ -7,12 +7,23 @@ public extension UsageSnapshot {
         limits.filter { l in
             // A limit on one model only matters if it is the one that stopped the session.
             if let m = l.model, !note.localizedCaseInsensitiveContains(m) { return false }
+            // Codex can report separate allowances for special models. Its own is called "codex".
+            if l.id.hasSuffix(":primary") || l.id.hasSuffix(":secondary"), !l.id.hasPrefix("codex:") { return false }
             guard l.usedPercent >= 95 else { return false }
             if l.usedPercent >= 100 { return true }
             // Readings can sit just under 100 while the service already refuses, so wait for the window to roll over.
             guard let r = l.resetsAt, let d = l.duration else { return false }
             return stop >= r.addingTimeInterval(-d - 60)
         }.max { ($0.resetsAt ?? .distantPast) < ($1.resetsAt ?? .distantPast) }
+    }
+
+    /// The limit that probably stopped the session, from a reading that may be a few minutes older than the stop.
+    func expected(note: String, stoppedAt stop: Date) -> LimitWindow? {
+        blocker(note: note, stoppedAt: stop) ?? limits.filter { l in
+            let weekly = (l.duration ?? 0) > 86400
+            return l.model == nil && l.id.hasPrefix("codex:") == note.contains("Codex") && (note.contains("Codex") || weekly == note.localizedCaseInsensitiveContains("weekly"))
+                && l.resetsAt.map { $0 > stop } == true
+        }.max { $0.usedPercent < $1.usedPercent }
     }
 
     /// Read after the session stopped, and no limit has reset since.
@@ -38,7 +49,7 @@ public extension LiveSessions {
     static func handoffCommand(to a: Account, cwd: String?, file: String) -> String {
         let q = Shell.quote
         let env = a.isDefault ? "" : (a.provider == .claude ? "CLAUDE_CONFIG_DIR=" : "CODEX_HOME=") + q(a.directory) + " "
-        return "P=\"$(cat \(q(file)))\"; rm -f \(q(file)); " + (cwd.map { "cd \(q($0)) && " } ?? "") + env + (a.provider == .claude ? "claude" : "codex") + " -- \"$P\""
+        return (cwd.map { "cd \(q($0)) && " } ?? "") + "P=\"$(cat \(q(file)))\" && rm -f \(q(file)) && " + env + (a.provider == .claude ? "claude" : "codex") + " -- \"$P\""
     }
 }
 

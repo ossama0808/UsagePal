@@ -36,7 +36,7 @@ struct Shortcut: Codable, Equatable {
     private static var installed = false
     private static var action: () -> Void = {}
 
-    /// Returns false when another app already owns the combination.
+    /// Returns false when it can't be used. macOS only reports a clash with apps that also ask for exclusive use, so true is no promise.
     static func set(_ s: Shortcut?, action a: @escaping () -> Void) -> Bool {
         action = a
         if let r = ref { UnregisterEventHotKey(r); ref = nil }
@@ -46,7 +46,7 @@ struct Shortcut: Codable, Equatable {
             InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in MainActor.assumeIsolated { HotKey.action() }; return noErr }, 1, &spec, nil, nil)
             installed = true
         }
-        return RegisterEventHotKey(s.code, s.carbon, EventHotKeyID(signature: 0x55504C31, id: 1), GetApplicationEventTarget(), 0, &ref) == noErr
+        return RegisterEventHotKey(s.code, s.carbon, EventHotKeyID(signature: 0x55504C31, id: 1), GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &ref) == noErr
     }
 }
 

@@ -4,6 +4,9 @@ A free Mac menu bar app that shows how much of your Claude Code and Codex limits
 
 - **Limits:** session, weekly and per-model limits, with a mark for how much of the window has passed and a run-out time.
 - **Sessions:** every Claude Code and Codex session, live status, search, resume, archive and Trash with undo.
+- **After a limit:** continue a stopped session by itself when the limit resets, or hand it to the other tool with a summary you can edit first.
+- **What used it:** see which sessions, projects and models used each limit (an estimate).
+- **Shortcut:** ⌃⌥U opens it from any app. You can change it.
 - **Prompts:** answer permission requests and questions from a card. Off until you turn it on.
 - **History:** 7, 30 and 90 days of tokens and cost at API prices.
 - **Themes:** eight, each in light and dark, or matching your Mac.
@@ -20,7 +23,7 @@ UsagePal has no window of its own: look for the buoy in the menu bar. It updates
 
 ## Privacy
 
-No account, no server, no tracking. UsagePal reads the login Claude Code already saved to ask Anthropic for your limits. It never changes, renews or stores it. Codex limits come from Codex itself. Everything else is read from logs on your Mac.
+No account, no server, no tracking. UsagePal reads the login Claude Code already saved to ask Anthropic for your limits. It never changes, renews or stores it. Codex limits come from Codex itself. Everything else is read from logs on your Mac. A hand-off to the other tool sends only the text you see and confirm.
 
 UsagePal isn't made by or connected with Anthropic or OpenAI.
 

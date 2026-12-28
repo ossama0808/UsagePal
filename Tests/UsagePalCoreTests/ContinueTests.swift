@@ -34,6 +34,29 @@ private func rec(_ p: Provider, path: String = "/none", cwd: String? = "/w", hom
         #expect(snap(session: 0, reset: nil, fetched: t0 + 700).isFresh(since: t0, now: t0 + 701))
     }
 
+    /// Without a working login there are no new readings, so the last known reset time decides.
+    @Test func expectedLimitFromAnOlderReading() {
+        let old = snap(session: 88, reset: t0 + 600, weekly: 91, fetched: t0 - 200)
+        #expect(old.expected(note: note, stoppedAt: t0)?.id == "session")
+        #expect(old.expected(note: "You've hit your weekly limit", stoppedAt: t0)?.id == "weekly_all")
+        #expect(snap(session: 88, reset: t0 - 10, fetched: t0 - 200).expected(note: note, stoppedAt: t0) == nil)
+    }
+    @Test func extraCodexAllowanceDoesNotHoldBackTheMainOne() {
+        func s(_ main: Double, _ extra: Double) -> UsageSnapshot {
+            UsageSnapshot(plan: nil, limits: [LimitWindow(id: "codex:primary", name: "Session", usedPercent: main, resetsAt: t0 + 600, duration: 18000),
+                                              LimitWindow(id: "codex_other:primary", name: "Other", usedPercent: extra, resetsAt: t0 + 90000, duration: 604_800)], fetchedAt: t0 + 5)
+        }
+        #expect(s(2, 100).blocker(note: "You've hit your Codex usage limit", stoppedAt: t0 - 9999) == nil)
+        #expect(s(100, 100).blocker(note: "You've hit your Codex usage limit", stoppedAt: t0)?.id == "codex:primary")
+    }
+    @Test func handoffTextSurvivesAMissingFolder() throws {
+        let f = NSTemporaryDirectory() + "usagepal-" + UUID().uuidString
+        try "keep me".write(toFile: f, atomically: true, encoding: .utf8)
+        let r = Shell.run("/bin/zsh", ["-c", LiveSessions.handoffCommand(to: .standard(.codex), cwd: "/nonexistent-usagepal", file: f)], timeout: 5)
+        #expect(r?.status != 0)
+        #expect(FileManager.default.fileExists(atPath: f))
+    }
+
     @Test func commands() {
         let p = Shell.quote(LiveSessions.continuePrompt)
         #expect(LiveSessions.continueCommand(rec(.claude), copy: false) == "cd '/w' && claude --resume 'S1' \(p)")
