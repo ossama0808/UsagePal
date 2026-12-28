@@ -122,6 +122,7 @@ final class Store {
     var joinShortcutTaken = false
     @ObservationIgnored var calendarReadAt = Date.distantPast
     @ObservationIgnored var reminded: Set<String> = []
+    @ObservationIgnored var savedDay: DayLog?
     @ObservationIgnored var toolVersions: [String: String] = [:] { didSet { save(toolVersions, "toolVersions") } }
 
     var widgetOn = false { didSet { keep(widgetOn, "widgetOn") } }
@@ -412,6 +413,7 @@ final class Store {
     /// On quit the hooks go too, so nothing points at an app that isn't there.
     func shutDown() {
         guard !demo else { return }
+        saveDay()
         for a in accounts { try? HookInstaller.remove(a) }
         server?.stop()
     }
@@ -424,7 +426,7 @@ final class Store {
     func post(_ k: NoticeKind, _ title: String, _ body: String, _ route: Route, seconds: Double = 9, actions: [NoticeAction] = []) {
         guard !muted(k) else { return }
         let n = Notice(kind: k, title: title, body: body, route: route, seconds: seconds, actions: actions)
-        if quiet { held.append(n) } else { show(n) }
+        if quiet, k != .meeting { held.append(n) } else { show(n) } // a late meeting reminder is useless
     }
     func show(_ n: Notice) {
         if noticeSound, !demo { NSSound(named: "Pop")?.play() }
@@ -548,6 +550,7 @@ final class Store {
         meetings = [Meeting(id: "m", title: "Design review", start: noon + 1500, end: noon + 5100, link: URL(string: "https://meet.google.com/abc-defg-hij")), Meeting(id: "k", title: "Weekly planning", start: noon + 9000, end: noon + 10800, link: nil)]
         if !CommandLine.arguments.contains("--day") { now = n; meetings = meetings.map { var m = $0; m.start = n + $0.start.timeIntervalSince(noon); m.end = n + $0.end.timeIntervalSince(noon); return m } }
         if CommandLine.arguments.contains("--widget") { widgetOn = true }
+        if CommandLine.arguments.contains("--call") { meetings[0].start = n - 600; joined = meetings[0] }
         if CommandLine.arguments.contains("--break") { breakEnds = n + 272 }
         if CommandLine.arguments.contains("--rest") {
             requests = []

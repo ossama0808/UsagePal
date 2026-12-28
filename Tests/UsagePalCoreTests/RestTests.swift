@@ -56,7 +56,7 @@ import Testing
     @Test func onlyRealMeetingLinks() {
         #expect(Meeting.joinLink(in: [nil, "Join: https://us02web.zoom.us/j/123?pwd=a"])?.host() == "us02web.zoom.us")
         #expect(Meeting.joinLink(in: ["See https://example.com/x then https://meet.google.com/abc-defg-hij"])?.host() == "meet.google.com")
-        for bad in ["https://zoom.us.evil.com/j/1", "https://evilzoom.us/j/1", "http://zoom.us/j/1", "https://zoom.us@evil.com/j/1", "https://zoom.us"] { #expect(Meeting.joinLink(in: [bad]) == nil, "\(bad)") }
+        for bad in ["https://zoom.us.evil.com/j/1", "https://evilzoom.us/j/1", "http://zoom.us/j/1", "https://zoom.us@evil.com/j/1", "https://zoom.us", "https://meet.google.com/linkredirect?dest=https://evil.com/login"] { #expect(Meeting.joinLink(in: [bad]) == nil, "\(bad)") }
     }
     @Test func whichMeetingToJoin() {
         let u = URL(string: "https://meet.google.com/abc")
@@ -66,6 +66,19 @@ import Testing
         #expect(m.joinable(t(10, 55))?.id == "a")
         #expect(m.joinable(t(10, 59))?.id == "b")
         #expect(m.running(t(12, 30)) == nil && m.next(t(12, 30)) == nil)
+    }
+    @Test func travelKeepsTheDayAndMidnightDoesNot() {
+        var dubai = cal; dubai.timeZone = TimeZone(identifier: "Asia/Dubai")!
+        var l = log([(t(9), t(10))]); l.ended = t(10)
+        l.roll(to: t(15), calendar: dubai)
+        #expect(l.worked == 3600 && l.ended != nil && l.start == DayLog.dayStart(t(15), calendar: dubai))
+        l.roll(to: t(15, 0, day: 29), calendar: dubai)
+        #expect(l.active.isEmpty && l.ended == nil)
+    }
+    @Test func theDayNeverStartsInTheFuture() {
+        var ny = cal; ny.timeZone = TimeZone(identifier: "America/New_York")!
+        let back = ny.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 3, minute: 15))!
+        #expect(DayLog.dayStart(back, calendar: ny) == ny.date(from: DateComponents(year: 2026, month: 10, day: 31, hour: 4)))
     }
     @Test func versions() {
         #expect(ToolVersion.parse("2.1.9 (Claude Code)") == "2.1.9" && ToolVersion.parse("codex-cli 0.120.0\n") == "0.120.0" && ToolVersion.parse("none") == nil)

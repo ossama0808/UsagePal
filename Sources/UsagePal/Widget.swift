@@ -109,12 +109,21 @@ struct WidgetView: View {
 /// Drag to move, click to open UsagePal.
 final class WidgetPanel: NSPanel {
     var onClick: (() -> Void)?
-    private var from: NSPoint?
+    var onMoved: (() -> Void)?
+    private var down: (mouse: NSPoint, origin: NSPoint)?
+    private var dragged = false
     override var canBecomeKey: Bool { false }
+    // Dragging is done here and not by the window server, which would swallow the click.
     override func sendEvent(_ e: NSEvent) {
-        if e.type == .leftMouseDown { from = frame.origin }
-        super.sendEvent(e)
-        if e.type == .leftMouseUp, let f = from { from = nil; if hypot(frame.minX - f.x, frame.minY - f.y) < 3 { onClick?() } }
+        switch e.type {
+        case .leftMouseDown: down = (NSEvent.mouseLocation, frame.origin); dragged = false
+        case .leftMouseDragged:
+            guard let d = down else { return }
+            let m = NSEvent.mouseLocation, x = m.x - d.mouse.x, y = m.y - d.mouse.y
+            if dragged || hypot(x, y) > 3 { dragged = true; setFrameOrigin(NSPoint(x: d.origin.x + x, y: d.origin.y + y)) }
+        case .leftMouseUp: if down != nil { if dragged { onMoved?() } else { onClick?() } }; down = nil
+        default: super.sendEvent(e)
+        }
     }
 }
 

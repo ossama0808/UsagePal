@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         observeCards()
         observeWidget()
         observeBreak()
+        NotificationCenter.default.addObserver(self, selector: #selector(placeWidget), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() } }
         if CommandLine.arguments.contains("--settings") { showSettings() }
         if CommandLine.arguments.contains("--whatsnew") { showWhatsNew(after: "0") }
@@ -94,20 +95,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1) // above the icons so it can be dragged, below every normal window
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
-        p.isMovableByWindowBackground = true
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         p.contentView = FirstClickHost(rootView: WidgetView(store: store))
         p.onClick = { [weak self] in self?.show() }
         p.appearance = Look.shared.mode.appearance
-        let screen = NSScreen.main?.visibleFrame ?? .zero
-        fit(p)
-        p.setFrameTopLeftPoint(NSPoint(x: screen.minX + 20, y: screen.maxY - 20))
-        if !store.demo, let s = UserDefaults.standard.string(forKey: "widgetTopLeft") {
-            let t = NSPointFromString(s)
-            if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(NSPoint(x: t.x + 40, y: t.y - 20)) }) { p.setFrameTopLeftPoint(t) } // that screen may be gone
+        // Only a drag is saved, so an unplugged screen never overwrites the place you chose.
+        p.onMoved = { [weak self, weak p] in
+            guard let p, self?.store.demo == false else { return }
+            UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: p.frame.minX, y: p.frame.maxY)), forKey: "widgetTopLeft")
         }
-        p.delegate = self
+        fit(p)
         widget = p
+        placeWidget()
         p.orderFrontRegardless()
         observeWidgetSize()
     }
@@ -117,9 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         withObservationTracking { _ = (store.widgetSize, store.states.mapValues { "\($0.snapshot?.limits.count ?? 0)\($0.error != nil)" }, store.accounts, store.meetings.count, store.today.count, store.now) } onChange: { [weak self] in Task { @MainActor in self?.observeWidgetSize() } }
         DispatchQueue.main.async { [weak self] in self?.fit(w) }
     }
-    func windowDidMove(_ n: Notification) {
-        guard let w = widget, n.object as? NSWindow === w, !store.demo else { return }
-        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: w.frame.minX, y: w.frame.maxY)), forKey: "widgetTopLeft")
+    /// Where you left it, or the top left corner while that screen is unplugged.
+    @objc private func placeWidget() {
+        guard let w = widget, let main = NSScreen.main?.visibleFrame else { return }
+        let saved = store.demo ? nil : UserDefaults.standard.string(forKey: "widgetTopLeft").map(NSPointFromString)
+        let there = saved.map { p in NSScreen.screens.contains { $0.frame.contains(NSPoint(x: p.x + 40, y: p.y - 20)) } } ?? false
+        w.setFrameTopLeftPoint(there ? saved! : NSPoint(x: main.minX + 20, y: main.maxY - 20))
     }
 
     private func observeBreak() {
@@ -226,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggle() {
         // Clicking the icon first closes the open panel (it loses focus), so don't reopen it at once.
+        guard breakWindows.isEmpty else { return } // it would open behind the break screen
         if panel.isVisible { hide() } else if Date().timeIntervalSince(closedAt) > 0.25 { show() }
     }
 

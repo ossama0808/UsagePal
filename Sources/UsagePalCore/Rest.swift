@@ -51,8 +51,16 @@ public struct DayLog: Codable, Equatable, Sendable {
     static func key(_ d: Date) -> String { String(Int(d.timeIntervalSince1970)) }
 
     public static func dayStart(_ now: Date, calendar: Calendar = .current) -> Date {
-        let d = calendar.startOfDay(for: now.addingTimeInterval(-4 * 3600))
-        return calendar.date(bySettingHour: 4, minute: 0, second: 0, of: d) ?? d
+        func four(_ d: Date) -> Date { calendar.date(bySettingHour: 4, minute: 0, second: 0, of: calendar.startOfDay(for: d)) ?? calendar.startOfDay(for: d) }
+        let t = four(now)
+        return t <= now ? t : four(calendar.date(byAdding: .day, value: -1, to: now)!)
+    }
+
+    /// Moves on to the day that `now` is in. Flying to another time zone shifts the start by a few hours, but it's still the same day.
+    public mutating func roll(to now: Date, calendar: Calendar = .current) {
+        let s = Self.dayStart(now, calendar: calendar)
+        if s == start { return }
+        if abs(s.timeIntervalSince(start)) < 12 * 3600 { start = s } else { self = DayLog(start: s) }
     }
 
     /// The moment a schedule time falls on during this day.
@@ -120,7 +128,10 @@ public struct Meeting: Identifiable, Hashable, Sendable {
         for t in texts.compactMap({ $0 }) {
             for m in d.matches(in: t, range: NSRange(t.startIndex..., in: t)) {
                 guard let u = m.url, u.scheme == "https", u.user == nil, let h = u.host()?.lowercased(), u.path.count > 1 else { continue }
-                if hosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { return u }
+                guard hosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) else { continue }
+                // Meet also has addresses that forward to any website, so accept only meeting codes there.
+                if h.hasSuffix("meet.google.com"), u.path.range(of: #"^/([a-z]{3,4}-[a-z]{4}-[a-z]{3,4}|lookup/[\w-]+)/?$"#, options: .regularExpression) == nil { continue }
+                return u
             }
         }
         return nil

@@ -30,23 +30,26 @@ extension Store {
     private func tick() {
         let t = Date()
         now = t
-        let start = DayLog.dayStart(t), before = day
-        if day.start != start { day = DayLog(start: start) }
+        day.roll(to: t)
         if breakEnds == nil { day.record(now: t, idle: CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)) }
         if t.timeIntervalSince(calendarReadAt) > 300 { readCalendar() }
         if joined.map({ $0.end <= t }) ?? false { joined = nil }
         releaseHeld()
         if !quiet, requests.isEmpty, !muted(.rest), let r = day.due(rest, now: t) { remind(r) }
         meetingNotices(t)
-        if day != before, let d = try? JSONEncoder().encode(day) {
-            FileManager.default.createFile(atPath: Self.dayFile, contents: d, attributes: [.posixPermissions: 0o600])
-        }
+        saveDay()
+    }
+    func saveDay() {
+        guard !demo, day != savedDay, let d = try? JSONEncoder().encode(day) else { return }
+        if FileManager.default.createFile(atPath: Self.dayFile, contents: d, attributes: [.posixPermissions: 0o600]) { savedDay = day }
     }
 
     // MARK: Breaks
 
     /// Cards wait during a break and during a call. The menu bar still counts sessions that need you.
-    var quiet: Bool { breakEnds != nil || (quietInCalls && joined.map { $0.start <= now && $0.end > now } ?? false) }
+    var quiet: Bool { breakEnds != nil || (quietInCalls && onCall) }
+    var onCall: Bool { joined.map { $0.start <= now && $0.end > now } ?? false }
+    func callEnded() { joined = nil; releaseHeld() }
 
     private func remind(_ r: Reminder) {
         day.markGiven(r)
@@ -130,8 +133,16 @@ extension Store {
         let from = Calendar.current.startOfDay(for: .now), to = Calendar.current.date(byAdding: .day, value: 2, to: from)!
         meetings = Self.events.events(matching: Self.events.predicateForEvents(withStart: from, end: to, calendars: chosen)).filter { e in
             !e.isAllDay && e.status != .canceled && e.attendees?.first { $0.isCurrentUser }?.participantStatus != .declined
-        }.map { Meeting(id: "\($0.eventIdentifier ?? $0.title ?? "")-\(Int($0.startDate.timeIntervalSince1970))", title: $0.title ?? "Meeting", start: $0.startDate, end: $0.endDate,
+        }.map { Meeting(id: "", title: $0.title ?? "Meeting", start: $0.startDate, end: $0.endDate,
                         link: Meeting.joinLink(in: [$0.url?.absoluteString, $0.location, $0.notes])) }
+        // The same invitation in two calendars is one meeting.
+        var seen = Set<String>()
+        meetings = meetings.compactMap { m in
+            var m = m
+            m.id = "\(m.link?.absoluteString ?? m.title)-\(Int(m.start.timeIntervalSince1970))"
+            return seen.insert(m.id).inserted ? m : nil
+        }
+        if let j = joined { joined = meetings.first { $0.id == j.id } } // moved, shortened or cancelled
     }
 
     private func meetingNotices(_ t: Date) {
@@ -139,6 +150,7 @@ extension Store {
         for m in meetings where m.start > t {
             let left = m.start.timeIntervalSince(t)
             if left <= 75, reminded.insert(m.id + "-join").inserted {
+                endBreak() // the break screen would hide it
                 post(.meeting, m.title, "Starts at \(Fmt.time(m.start))", .now, seconds: 120, actions: m.link == nil ? [] : [NoticeAction("Join") { $0.join(m) }])
             } else if left <= 600, left > 300, reminded.insert(m.id + "-soon").inserted {
                 let idle = sessions.filter { $0.status == .idle && !$0.record.background }.count
@@ -149,7 +161,8 @@ extension Store {
 
     func join(_ m: Meeting) {
         guard let u = m.link else { return }
-        joined = m
+        endBreak()
+        if m.end > .now, m.start.timeIntervalSinceNow <= 600 { joined = m }
         NSWorkspace.shared.open(u)
     }
     func joinCurrent() { if let m = meetings.joinable(.now) { join(m) } else { post(.meeting, "No meeting to join", "None with a link is on or starts within 10 minutes.", .now) } }

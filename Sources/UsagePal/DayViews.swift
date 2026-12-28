@@ -244,6 +244,13 @@ struct DaySection: View {
         if let m = store.meetings.next(store.now), m.start.timeIntervalSince(store.now) < 12 * 3600 {
             VStack(alignment: .leading, spacing: 8) { SectionTitle("Next meeting"); Card { MeetingRow(store: store, meeting: m) } }
         }
+        if store.onCall, store.quietInCalls {
+            HStack {
+                Text(store.held.isEmpty ? "Quiet during your call" : "Quiet during your call, \(store.held.count) waiting").foregroundStyle(Color.secondaryInk)
+                Spacer()
+                Button("Call ended") { store.callEnded() }
+            }
+        }
         HStack {
             Text("At the keyboard").foregroundStyle(Color.secondaryInk)
             Spacer()
