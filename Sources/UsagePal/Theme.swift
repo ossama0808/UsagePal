@@ -8,14 +8,46 @@ extension Color {
             return NSColor(srgbRed: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255, alpha: 1)
         })
     }
-    static let canvas = Color(light: 0xEDF3F3, dark: 0x132A31)
-    static let surface = Color(light: 0xFFFFFF, dark: 0x1C3840)
-    static let ink = Color(light: 0x12292F, dark: 0xEAF3F2)
-    static let secondaryInk = Color(light: 0x486067, dark: 0xA9C0C4)
-    static let action = Color(light: 0x0B6670, dark: 0x74D0D2)
-    static let claude = Color(light: 0x6B4A9C, dark: 0xC6AEF0)
-    static let warning = Color(light: 0x8A5200, dark: 0xF2B957)
-    static let critical = Color(light: 0xB3261E, dark: 0xFF9C91)
+    // Computed, so any view that uses one redraws when the theme changes.
+    static var canvas: Color { Look.shared.palette.color(\.canvas) }
+    static var surface: Color { Look.shared.palette.color(\.surface) }
+    static var ink: Color { Look.shared.palette.color(\.ink) }
+    static var secondaryInk: Color { Look.shared.palette.color(\.secondary) }
+    static var action: Color { Look.shared.palette.color(\.action) }
+    static var claude: Color { Look.shared.palette.color(\.claude) }
+    static let warning = Color(light: ThemePalette.warning.light, dark: ThemePalette.warning.dark)
+    static let critical = Color(light: ThemePalette.critical.light, dark: ThemePalette.critical.dark)
+}
+
+extension ThemePalette { func color(_ k: KeyPath<Tone, UInt32>) -> Color { Color(light: light[keyPath: k], dark: dark[keyPath: k]) } }
+
+enum Mode: String, CaseIterable {
+    case system, light, dark
+    var name: String { switch self { case .system: "Match system"; case .light: "Light"; case .dark: "Dark" } }
+    var symbol: String { switch self { case .system: "circle.lefthalf.filled"; case .light: "sun.max"; case .dark: "moon" } }
+    var appearance: NSAppearance? { switch self { case .system: nil; case .light: NSAppearance(named: .aqua); case .dark: NSAppearance(named: .darkAqua) } }
+}
+
+/// The chosen theme and light or dark mode, shared by every window.
+@Observable final class Look {
+    nonisolated(unsafe) static let shared = Look()
+    var themeID: String { didSet { save(themeID, "theme") } }
+    var mode: Mode { didSet { save(mode.rawValue, "appearance") } }
+    var palette: ThemePalette { ThemePalette.all.first { $0.id == themeID } ?? ThemePalette.all[0] }
+
+    @ObservationIgnored private let demo = CommandLine.arguments.contains("--demo")
+    private func save(_ v: String, _ k: String) { if !demo { UserDefaults.standard.set(v, forKey: k) } }
+
+    private init() {
+        let a = CommandLine.arguments
+        if a.contains("--demo") {
+            mode = a.contains("--dark") ? .dark : .light
+            themeID = a.firstIndex(of: "--theme").flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } ?? "harbor"
+        } else {
+            mode = UserDefaults.standard.string(forKey: "appearance").flatMap(Mode.init) ?? .system
+            themeID = UserDefaults.standard.string(forKey: "theme") ?? "harbor"
+        }
+    }
 }
 
 extension Provider { var color: Color { self == .claude ? .claude : .action } }

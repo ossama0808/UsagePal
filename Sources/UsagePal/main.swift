@@ -26,7 +26,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var closedAt = Date.distantPast
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        if store.demo { NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--dark") ? .darkAqua : .aqua) }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "UsagePal"
         item.button?.target = self
@@ -52,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         cards.level = .statusBar
         cards.becomesKeyOnlyIfNeeded = true // takes the keyboard only when you click its answer field
         cards.hasShadow = false
+        observeMode()
         observeMenuBar()
         observeCards()
         if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() } }
@@ -84,6 +84,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let s = v.fittingSize
         guard s.width > 0, abs(s.height - w.frame.height) > 0.5 || abs(s.width - w.frame.width) > 0.5 else { return }
         w.setFrame(NSRect(x: w.frame.minX, y: w.frame.maxY - s.height, width: s.width, height: s.height), display: true)
+    }
+
+    /// Set on UsagePal's own windows, not the whole app: the menu bar icon has to keep following the menu bar.
+    private func observeMode() {
+        withObservationTracking { applyMode() } onChange: { [weak self] in Task { @MainActor in self?.observeMode() } }
+    }
+    private func applyMode() {
+        let a = Look.shared.mode.appearance
+        for w in [panel, cards, settings] as [NSWindow?] { w?.appearance = a }
     }
 
     // MARK: Menu bar
@@ -161,11 +170,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if settings == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store, updates: updates)))
             w.title = "UsagePal Settings"
-            w.styleMask = [.titled, .closable, .miniaturizable]
+            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isMovableByWindowBackground = true
+            w.setContentSize(NSSize(width: 740, height: 540))
             w.isReleasedWhenClosed = false
             w.delegate = self
             w.center()
             settings = w
+            applyMode()
         }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()

@@ -6,6 +6,7 @@ A free Mac menu bar app that shows how much of your Claude Code and Codex limits
 - **Sessions:** every Claude Code and Codex session, live status, search, resume, archive and Trash with undo.
 - **Prompts:** answer permission requests and questions from a card. Off until you turn it on.
 - **History:** 7, 30 and 90 days of tokens and cost at API prices.
+- **Themes:** eight, each in light and dark, or matching your Mac.
 
 Requires macOS 15 or later, on Apple silicon or Intel.
 
