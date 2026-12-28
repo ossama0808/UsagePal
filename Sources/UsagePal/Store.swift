@@ -1,0 +1,430 @@
+import AppKit
+import Observation
+import UsagePalCore
+
+struct AccountState: Codable {
+    var snapshot: UsageSnapshot?
+    var error: UsageError?
+    var retryAt: Date?
+}
+
+struct LiveSession: Identifiable, Hashable {
+    var record: SessionRecord
+    var status: LiveStatus
+    var since: Date
+    var pid: pid_t?
+    var id: String { record.id }
+}
+
+enum Route: Hashable { case now, sessions, history, account(String), session(String) }
+
+enum NoticeKind: String, CaseIterable, Identifiable {
+    case runningLow, limitReached, permission, question, turnFinished, sessionEnded
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .runningLow: "Running low"; case .limitReached: "Limit reached"; case .permission: "Permission requests"
+        case .question: "Questions"; case .turnFinished: "Turn finished"; case .sessionEnded: "Session ended"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .runningLow: "A limit is on course to run out before it resets."
+        case .limitReached: "A limit is fully used."
+        case .permission: "A session asks before running something."
+        case .question: "A session asks you to choose."
+        case .turnFinished: "A session has finished its work and waits for you."
+        case .sessionEnded: "A session has closed."
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .runningLow: "exclamationmark.triangle"; case .limitReached: "xmark.octagon"; case .permission: "hand.raised"
+        case .question: "questionmark.bubble"; case .turnFinished: "checkmark.circle"; case .sessionEnded: "moon"
+        }
+    }
+}
+
+struct Notice: Identifiable {
+    var id = UUID()
+    var kind: NoticeKind
+    var title: String
+    var body: String
+    var route: Route
+}
+
+struct TrashUndo { var record: SessionRecord; var trashed: URL }
+
+@MainActor @Observable
+final class Store {
+    var accounts: [Account] = [] { didSet { save(accounts, "accounts") } }
+    var paused: Set<String> = [] { didSet { save(paused, "paused") } }
+    var states: [String: AccountState] = [:]
+    var sessions: [LiveSession] = []
+    var today: [DayUsage] = []
+    var requests: [PermissionRequest] = []
+    var notices: [Notice] = []
+    var undo: TrashUndo?
+    var route: Route = .now
+    var refreshing = false
+    var firstIndexDone = false
+    var historyVersion = 0
+    var problem: String?
+    var serverRunning = false
+    var now = Date()
+
+    var showLeft = false { didSet { defaults.set(showLeft, forKey: "showLeft") } }
+    var menuBarAccount = "auto" { didSet { defaults.set(menuBarAccount, forKey: "menuBarAccount") } }
+    var showBackground = false { didSet { defaults.set(showBackground, forKey: "showBackground"); Task { await reloadSessions() } } }
+    var answerPrompts = false { didSet { if answerPrompts != oldValue { defaults.set(answerPrompts, forKey: "answerPrompts"); applyHooks() } } }
+    var approvalOfferHidden = false { didSet { defaults.set(approvalOfferHidden, forKey: "approvalOfferHidden") } }
+    var mutedNotices: Set<String> = [] { didSet { save(mutedNotices, "mutedNotices") } }
+
+    @ObservationIgnored let demo: Bool
+    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private var index: LogIndex?
+    @ObservationIgnored private var server: PermissionServer?
+    @ObservationIgnored private var lastStatus: [String: LiveStatus] = [:]
+    @ObservationIgnored private var lastPace: [String: PaceStatus] = [:]
+    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    private static let statesFile = AppFiles.directory + "/limits.json"
+
+    init(demo: Bool = false) {
+        self.demo = demo
+        if demo { loadDemo(); return }
+        showLeft = defaults.bool(forKey: "showLeft")
+        menuBarAccount = defaults.string(forKey: "menuBarAccount") ?? "auto"
+        showBackground = defaults.bool(forKey: "showBackground")
+        approvalOfferHidden = defaults.bool(forKey: "approvalOfferHidden")
+        mutedNotices = load("mutedNotices") ?? []
+        paused = load("paused") ?? []
+        accounts = load("accounts") ?? Provider.allCases.map(Account.standard).filter { FileManager.default.fileExists(atPath: $0.directory) }
+        if let d = FileManager.default.contents(atPath: Self.statesFile), let s = try? JSONDecoder().decode([String: AccountState].self, from: d) { states = s }
+        for (id, s) in states { for l in s.snapshot?.limits ?? [] { lastPace[id + l.id] = Pace(l).status } }
+        do { index = try LogIndex(path: AppFiles.directory + "/history.db") } catch { problem = "UsagePal can't open its history file. Limits still work. (\(error))" }
+        startServer()
+        answerPrompts = defaults.bool(forKey: "answerPrompts") // didSet doesn't run here, so apply below
+        if answerPrompts { applyHooks() }
+        run()
+    }
+
+    private func save<T: Encodable>(_ v: T, _ k: String) { if !demo { defaults.set(try? JSONEncoder().encode(v), forKey: k) } }
+    private func load<T: Decodable>(_ k: String) -> T? { defaults.data(forKey: k).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+
+    // MARK: Refreshing
+
+    private func run() {
+        tasks.append(Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshLimits()
+                try? await Task.sleep(for: .seconds(300), tolerance: .seconds(20))
+            }
+        })
+        tasks.append(Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshLogs()
+                try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
+            }
+        })
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5)) // give Wi-Fi a moment
+                await self?.refreshLimits()
+            }
+        }
+    }
+
+    func refreshLimits(force: Bool = false) async {
+        guard !refreshing, !demo else { return }
+        refreshing = true
+        defer { refreshing = false }
+        await withTaskGroup(of: (Account, Result<UsageSnapshot, UsageError>).self) { g in
+            for a in accounts where !paused.contains(a.id) {
+                if let r = states[a.id]?.retryAt, r > .now { continue } // the service asked us to wait, even for a manual refresh
+                g.addTask {
+                    do { return (a, .success(try await a.provider == .claude ? ClaudeUsage.fetch(a) : CodexUsage.fetch(a))) }
+                    catch let e as UsageError { return (a, .failure(e)) }
+                    catch { return (a, .failure(.server(error.localizedDescription))) }
+                }
+            }
+            for await (a, r) in g { apply(a, r) }
+        }
+        now = .now
+        if let d = try? JSONEncoder().encode(states) { try? d.write(to: URL(fileURLWithPath: Self.statesFile), options: .atomic) }
+    }
+
+    private func apply(_ a: Account, _ r: Result<UsageSnapshot, UsageError>) {
+        guard accounts.contains(a) else { return }
+        var s = states[a.id] ?? AccountState()
+        switch r {
+        case .success(let u):
+            s = AccountState(snapshot: u)
+            for l in u.limits {
+                let p = Pace(l), key = a.id + l.id, old = lastPace[key]
+                lastPace[key] = p.status
+                guard old != p.status, old != nil || p.status != .onPace else { continue }
+                if p.status == .reached { post(.limitReached, "\(name(a)): \(l.name.lowercased()) limit reached", l.resetsAt.map { "Resets \(Fmt.time($0))" } ?? "", .account(a.id)) }
+                else if p.status == .critical { post(.runningLow, "\(name(a)): \(l.name.lowercased()) limit running out", p.runsOutAt.map { "At this rate it runs out about \(Fmt.time($0))" } ?? "\(Fmt.percent(l.usedPercent)) used", .account(a.id)) }
+            }
+        case .failure(let e):
+            s.error = e
+            if case .rateLimited(let t) = e { s.retryAt = Date().addingTimeInterval(min(max(t, 60), 3600)) }
+        }
+        states[a.id] = s
+    }
+
+    private func refreshLogs() async {
+        guard let index else { return }
+        let accounts = accounts
+        let changed = await index.refresh(accounts)
+        now = .now
+        if changed || !firstIndexDone {
+            today = (try? await index.days(since: Calendar.current.startOfDay(for: now))) ?? []
+            historyVersion += 1
+        } else if let d = today.first?.day, d != Self.dayKey(now) { today = [] }
+        await reloadSessions()
+        firstIndexDone = true
+    }
+
+    static func dayKey(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+    }
+
+    func reloadSessions() async {
+        guard let index, let recs = try? await index.sessions(limit: 100, includeBackground: showBackground) else { return }
+        let homes = accounts.filter { $0.provider == .claude }.map(\.directory)
+        let live = await Task.detached { homes.flatMap(LiveSessions.claude) }.value
+        let byId = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let waiting = Set(requests.compactMap(\.session))
+        let new = recs.map { r -> LiveSession in
+            var s = LiveSession(record: r, status: .ended, since: r.lastAt)
+            if let l = byId[r.id] {
+                s.status = l.status; s.since = l.since ?? r.lastAt; s.pid = l.pid
+                if r.title == nil, let n = l.name { s.record.title = n }
+            } else if r.provider == .codex { s.status = LiveSessions.codex(r) }
+            if waiting.contains(r.id) { s.status = .needsYou }
+            return s
+        }
+        if firstIndexDone {
+            for s in new {
+                guard let old = lastStatus[s.id], old != s.status else { continue }
+                if old == .working, s.status == .idle { post(.turnFinished, s.record.displayTitle, "\(s.record.provider.name) in \(s.record.project) is ready for you", .session(s.id)) }
+                if s.status == .ended, s.record.provider == .claude { post(.sessionEnded, s.record.displayTitle, "\(s.record.provider.name) in \(s.record.project) has closed", .session(s.id)) }
+            }
+        }
+        lastStatus = Dictionary(new.map { ($0.id, $0.status) }, uniquingKeysWith: { a, _ in a })
+        let sorted = new.sorted { $0.status == $1.status ? $0.since > $1.since : $0.status < $1.status }
+        if sorted != sessions { sessions = sorted }
+    }
+
+    func days(_ n: Int) async -> [DayUsage] {
+        if demo { return demoHistory(n) }
+        let start = Calendar.current.date(byAdding: .day, value: 1 - n, to: Calendar.current.startOfDay(for: .now))!
+        return (try? await index?.days(since: start)) ?? []
+    }
+    func usage(_ id: String) async -> SessionUsage? {
+        if demo { return SessionUsage(tokens: TokenCounts(input: 1200, cacheRead: 5_400_000, cacheWrite1h: 310_000, output: 42_000), requests: 61, cost: 4.4, models: ["claude-opus-5-6": 5_753_200]) }
+        return try? await index?.usage(session: id)
+    }
+    func search(_ q: String) async -> [SessionRecord] { (try? await index?.sessions(search: q, limit: 100, includeArchived: true, includeBackground: showBackground)) ?? [] }
+
+    // MARK: Limits shown
+
+    func name(_ a: Account) -> String { a.label.isEmpty ? a.provider.name : "\(a.provider.name), \(a.label)" }
+
+    /// The limit shown in the menu bar.
+    var headline: (Account, LimitWindow)? {
+        let all = accounts.filter { !paused.contains($0.id) && (menuBarAccount == "auto" || menuBarAccount == $0.id) }
+            .compactMap { a in states[a.id]?.snapshot?.tightest(now: now).map { (a, $0) } }
+            .filter { Pace($0.1, now: now).status != .waitingForReset }
+        return all.max { $0.1.usedPercent < $1.1.usedPercent }
+    }
+
+    func addAccount(_ p: Provider, directory: String, label: String) {
+        let a = Account(provider: p, directory: directory, label: label)
+        guard !accounts.contains(where: { $0.id == a.id }) else { return }
+        accounts.append(a)
+        if answerPrompts { applyHooks() }
+        Task { await refreshLimits() }
+    }
+
+    func removeAccount(_ a: Account) {
+        try? HookInstaller.remove(a)
+        accounts.removeAll { $0.id == a.id }
+        states[a.id] = nil
+        paused.remove(a.id)
+    }
+
+    // MARK: Prompts
+
+    private func startServer() {
+        do {
+            let s = PermissionServer { [weak self] e in
+                Task { @MainActor in self?.handle(e) }
+            }
+            try s.start { [weak self] ok in Task { @MainActor in
+                self?.serverRunning = ok
+                if !ok { self?.problem = "Prompts can't be answered here because its local connection failed. Your terminal still asks." }
+            } }
+            server = s
+        } catch { problem = "Prompts can't be answered here. Your terminal still asks. (\(error.localizedDescription))" }
+    }
+
+    private func handle(_ e: PermissionServer.Event) {
+        switch e {
+        case .asked(let r):
+            // The switch is off but an old hook remains: hand it straight back to the terminal.
+            guard answerPrompts else { server?.answer(r.id, .pass); return }
+            requests.append(r)
+        case .gone(let id): requests.removeAll { $0.id == id }
+        }
+        Task { await reloadSessions() }
+    }
+
+    func answer(_ r: PermissionRequest, _ d: PermissionDecision) {
+        if !demo { server?.answer(r.id, d) }
+        requests.removeAll { $0.id == r.id }
+        Task { await reloadSessions() }
+    }
+
+    func applyHooks() {
+        guard !demo else { return }
+        for a in accounts {
+            do {
+                if answerPrompts { try HookInstaller.install(a) } else { try HookInstaller.remove(a) }
+            } catch HookInstaller.Failure.unreadableSettings(let p) {
+                problem = "\(name(a)) prompts stay in the terminal: \(p) isn't plain JSON, so UsagePal left it alone."
+            } catch { problem = "Couldn't change \(name(a)) settings: \(error.localizedDescription)" }
+        }
+    }
+
+    /// On quit the hooks go too, so nothing points at an app that isn't there.
+    func shutDown() {
+        guard !demo else { return }
+        for a in accounts { try? HookInstaller.remove(a) }
+        server?.stop()
+    }
+
+    // MARK: Notices
+
+    func post(_ k: NoticeKind, _ title: String, _ body: String, _ route: Route) {
+        guard !mutedNotices.contains(k.rawValue) else { return }
+        let n = Notice(kind: k, title: title, body: body, route: route)
+        notices.append(n)
+        if notices.count > 4 { notices.removeFirst() }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(9))
+            self?.dismiss(n.id)
+        }
+    }
+    func dismiss(_ id: UUID) { notices.removeAll { $0.id == id } }
+
+    /// Prompts shown as floating cards. Muted ones still wait in the panel.
+    var cardRequests: [PermissionRequest] {
+        requests.filter { !mutedNotices.contains(($0.questions.isEmpty ? NoticeKind.permission : .question).rawValue) }
+    }
+
+    // MARK: Session actions
+
+    func archive(_ s: SessionRecord) {
+        Task { try? await index?.setArchived(s.id, !s.archived); await reloadSessions(); if route == .session(s.id) { route = .sessions } }
+    }
+
+    func trash(_ s: SessionRecord) {
+        Task {
+            do {
+                var out: NSURL?
+                try FileManager.default.trashItem(at: URL(fileURLWithPath: s.path), resultingItemURL: &out)
+                try await index?.removeSession(s.id)
+                if let u = out as URL? {
+                    undo = TrashUndo(record: s, trashed: u)
+                    Task { try? await Task.sleep(for: .seconds(10)); if undo?.trashed == u { undo = nil } }
+                }
+                route = .sessions
+                await reloadSessions()
+            } catch { problem = "Couldn't move the session to the Trash: \(error.localizedDescription)" }
+        }
+    }
+
+    func undoTrash() {
+        guard let u = undo else { return }
+        undo = nil
+        Task {
+            do {
+                try FileManager.default.moveItem(at: u.trashed, to: URL(fileURLWithPath: u.record.path))
+                try await index?.forgetFile(u.record.path)
+                await refreshLogs()
+            } catch { problem = "Couldn't restore the session. It is still in the Trash. (\(error.localizedDescription))" }
+        }
+    }
+
+    func copyResume(_ s: SessionRecord) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(LiveSessions.resumeCommand(s), forType: .string)
+    }
+
+    /// Opens a small script in the default terminal: works everywhere and needs no Automation permission.
+    func resume(_ s: SessionRecord) {
+        let f = AppFiles.directory + "/resume.command"
+        do {
+            try "#!/bin/zsh -l\n\(LiveSessions.resumeCommand(s))\n".write(toFile: f, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: f)
+            NSWorkspace.shared.open(URL(fileURLWithPath: f))
+        } catch { problem = "Couldn't open a terminal: \(error.localizedDescription)" }
+    }
+
+    func canShowApp(_ session: String?) -> Bool { sessions.first { $0.id == session }?.pid != nil }
+    func showApp(_ session: String?) {
+        guard let pid = sessions.first(where: { $0.id == session })?.pid else { return }
+        for p in LiveSessions.ancestors(of: pid) {
+            if let a = NSRunningApplication(processIdentifier: p), a.activationPolicy == .regular { a.activate(); return }
+        }
+    }
+
+    // MARK: Demo data, for screenshots and layout checks
+
+    private func loadDemo() {
+        let n = Date.now
+        accounts = [.standard(.claude), .standard(.codex)]
+        states = [
+            accounts[0].id: AccountState(snapshot: UsageSnapshot(plan: "Max 5×", limits: [
+                LimitWindow(id: "s", name: "Session", usedPercent: 62, resetsAt: n + 9000, duration: 18000),
+                LimitWindow(id: "w", name: "Weekly", usedPercent: 31, resetsAt: n + 300_000, duration: 604_800),
+                LimitWindow(id: "wf", name: "Weekly, Fable", usedPercent: 8, resetsAt: n + 300_000, duration: 604_800)], fetchedAt: n - 240)),
+            accounts[1].id: AccountState(snapshot: UsageSnapshot(plan: "Plus", limits: [
+                LimitWindow(id: "s", name: "Session", usedPercent: 18, resetsAt: n + 9900, duration: 18000)], fetchedAt: n)),
+        ]
+        func s(_ id: String, _ p: Provider, _ t: String, _ dir: String, _ st: LiveStatus, _ ago: Double) -> LiveSession {
+            LiveSession(record: SessionRecord(id: id, provider: p, home: Account.standard(p).directory, path: "/tmp/\(id)", title: t, cwd: "/Users/me/\(dir)", branch: "main", startedAt: n - ago - 3000, lastAt: n - ago,
+                                              prompts: 7, tools: 48, lastPrompt: "Make the checkout tests pass", inTurn: st == .working, archived: false, background: false), status: st, since: n - ago)
+        }
+        sessions = [s("1", .claude, "Payment webhook retry", "api", .needsYou, 40), s("2", .codex, "Checkout tests", "shop", .working, 720), s("3", .claude, "Docs cleanup", "site", .working, 180),
+                    s("4", .claude, "Upgrade dependencies", "shop", .idle, 1500), s("5", .codex, "Fix login redirect", "api", .ended, 30000)]
+        requests = [PermissionRequest(provider: .claude, session: "1", cwd: "/Users/me/api", tool: "Bash", input: Data(#"{"command":"npm run migrate -- --env staging"}"#.utf8))]
+        if CommandLine.arguments.contains("--question") {
+            requests.append(PermissionRequest(provider: .claude, session: "3", cwd: "/Users/me/site", tool: "AskUserQuestion", input: Data(#"{"questions":[{"question":"Which docs should I tidy first?","header":"Docs","options":[{"label":"Getting started","description":"Most visited"},{"label":"API reference","description":"Most out of date"}]}]}"#.utf8)))
+            post(.turnFinished, "Upgrade dependencies", "Claude Code in shop is ready for you", .session("4"))
+        }
+        today = demoHistory(1)
+        firstIndexDone = true
+        serverRunning = true
+        if CommandLine.arguments.contains("--errors") {
+            requests = []
+            sessions = []
+            states[accounts[0].id]?.error = .loginExpired
+            states[accounts[0].id]?.snapshot?.fetchedAt = n - 7200
+            states[accounts[1].id] = AccountState(error: .notInstalled)
+        }
+        let map: [String: Route] = ["sessions": .sessions, "history": .history, "account": .account(accounts[0].id), "session": .session("1")]
+        if let i = CommandLine.arguments.firstIndex(of: "--route"), i + 1 < CommandLine.arguments.count { route = map[CommandLine.arguments[i + 1]] ?? .now }
+    }
+
+    private func demoHistory(_ n: Int) -> [DayUsage] {
+        (0..<n).reversed().flatMap { i -> [DayUsage] in
+            let d = Self.dayKey(Calendar.current.date(byAdding: .day, value: -i, to: .now)!), k = Double((i * 37 + 11) % 23) / 23
+            return [DayUsage(day: d, provider: .claude, model: "claude-opus-5-6", tokens: Int(20e6 + 50e6 * k), requests: 210, cost: 18 + 40 * k),
+                    DayUsage(day: d, provider: .codex, model: "gpt-6-astra", tokens: Int(6e6 + 20e6 * (1 - k)), requests: 80, cost: 6 + 9 * k)]
+        }
+    }
+}

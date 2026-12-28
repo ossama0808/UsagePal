@@ -1,0 +1,8 @@
+How to open UsagePal the first time
+
+1. Drag UsagePal into Applications and open it.
+2. macOS says it can't check the app, because it isn't signed by Apple. Click Done.
+3. Open System Settings, Privacy & Security, scroll down, and click Open Anyway next to UsagePal.
+4. Confirm. macOS remembers this, and later updates install by themselves.
+
+UsagePal has no window of its own: look for the small buoy in the menu bar.

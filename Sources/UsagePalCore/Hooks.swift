@@ -5,28 +5,30 @@ public enum AppFiles {
     public static let directory: String = {
         let d = NSHomeDirectory() + "/Library/Application Support/UsagePal"
         try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d)
         return d
     }()
 }
 
 /// Adds and removes UsagePal's one PermissionRequest hook in a tool's own settings file.
 public enum HookInstaller {
-    static let marker = "UsagePal/hook-auth"
+    static let marker = "UsagePal/hook.sock"
     public enum Failure: Error, Equatable { case unreadableSettings(String) }
 
     public static func settingsPath(_ a: Account) -> String { a.directory + (a.provider == .claude ? "/settings.json" : "/hooks.json") }
 
     /// Curl ships with macOS. If UsagePal isn't running, it fails at once, prints nothing, and the tool asks in the terminal as usual.
-    public static func command(_ p: Provider, port: UInt16) -> String {
-        "curl -sf --connect-timeout 1 -m 3600 -H 'Content-Type: application/json' -H 'Expect:' "
-            + "-H @\"$HOME/Library/Application Support/UsagePal/hook-auth\" --data-binary @- http://127.0.0.1:\(port)/\(p.rawValue) 2>/dev/null || true"
+    /// The socket sits in a folder only this user can write to, so no other program can pose as UsagePal. -q and --noproxy ignore curl and proxy settings.
+    public static func command(_ p: Provider) -> String {
+        "/usr/bin/curl -q -sf --noproxy '*' --unix-socket \"$HOME/Library/Application Support/UsagePal/hook.sock\" --connect-timeout 1 -m 3600 "
+            + "-H 'Content-Type: application/json' -H 'Expect:' --data-binary @- http://usagepal/\(p.rawValue) 2>/dev/null || true"
     }
 
     public static func isInstalled(_ a: Account) -> Bool {
         (try? String(contentsOfFile: settingsPath(a), encoding: .utf8))?.contains(marker) == true
     }
 
-    public static func install(_ a: Account, port: UInt16) throws { try edit(a, add: command(a.provider, port: port)) }
+    public static func install(_ a: Account) throws { try edit(a, add: command(a.provider)) }
     public static func remove(_ a: Account) throws { if isInstalled(a) { try edit(a, add: nil) } }
 
     static func edit(_ a: Account, add: String?) throws {

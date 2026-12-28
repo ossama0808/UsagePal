@@ -1,16 +1,175 @@
-import Foundation
+import AppKit
+import SwiftUI
 import UsagePalCore
-// Temporary probe for real sessions, replaced by the app.
-setvbuf(stdout, nil, _IONBF, 0)
-nonisolated(unsafe) var server: PermissionServer!
-server = PermissionServer(token: try PermissionServer.loadToken()) { e in
-    guard case .asked(let r) = e else { return print("GONE") }
-    print("ASKED", r.provider.rawValue, r.tool, r.detail.prefix(200), "questions:", r.questions.map(\.text))
-    DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-        let q = r.questions
-        print("ANSWERED", server.answer(r.id, q.isEmpty ? .allowOnce : .answers(Dictionary(uniqueKeysWithValues: q.map { ($0.text, $0.options.last!.label) }))))
-    }
+
+final class KeyPanel: NSPanel {
+    var takesKeyboard = true
+    override var canBecomeKey: Bool { takesKeyboard }
 }
-try server.start { print("listening", $0) }
-DispatchQueue.main.asyncAfter(deadline: .now() + 85) { exit(0) }
-dispatchMain()
+
+/// Buttons on a card answer the first click even though the card never becomes the active window.
+final class FirstClickHost<V: View>: NSHostingView<V> { override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true } }
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let store = Store(demo: CommandLine.arguments.contains("--demo"))
+    private let updates = Updates()
+    private var item: NSStatusItem!
+    private var panel: KeyPanel!
+    private var cards: KeyPanel!
+    private var settings: NSWindow?
+    private var clickMonitor: Any?
+    private var closedAt = Date.distantPast
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        if store.demo { NSApp.appearance = NSAppearance(named: CommandLine.arguments.contains("--dark") ? .darkAqua : .aqua) }
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = "UsagePal"
+        item.button?.target = self
+        item.button?.action = #selector(toggle)
+        item.button?.imagePosition = .imageLeading
+        item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
+        panel = makePanel(PanelView(store: store, openSettings: { [weak self] in self?.showSettings() }, close: { [weak self] in self?.hide() }), key: true)
+        panel.contentView?.layer?.cornerRadius = 12
+        panel.contentView?.layer?.masksToBounds = true
+        panel.title = "UsagePal"
+        panel.delegate = self
+        cards = makePanel(CardStack(store: store) { [weak self] r in self?.store.route = r; self?.show() }, key: false)
+        cards.title = "UsagePal notices"
+        cards.level = .statusBar
+        cards.hasShadow = false
+        observeMenuBar()
+        observeCards()
+        if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() } }
+        if CommandLine.arguments.contains("--settings") { showSettings() }
+    }
+
+    func applicationWillTerminate(_ n: Notification) { store.shutDown() }
+    func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return true }
+
+    private func makePanel<V: View>(_ v: V, key: Bool) -> KeyPanel {
+        let p = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.takesKeyboard = key
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .popUpMenu
+        p.hidesOnDeactivate = false
+        p.isReleasedWhenClosed = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.animationBehavior = .none
+        let h = FirstClickHost(rootView: v)
+        h.sizingOptions = [.intrinsicContentSize]
+        h.wantsLayer = true
+        p.contentView = h
+        return p
+    }
+
+    /// The view decides its height; the window's top edge stays where it is.
+    private func fit(_ w: NSWindow) {
+        guard let v = w.contentView else { return }
+        let s = v.fittingSize
+        guard s.width > 0, abs(s.height - w.frame.height) > 0.5 || abs(s.width - w.frame.width) > 0.5 else { return }
+        w.setFrame(NSRect(x: w.frame.minX, y: w.frame.maxY - s.height, width: s.width, height: s.height), display: true)
+    }
+
+    // MARK: Menu bar
+
+    private func observeMenuBar() {
+        withObservationTracking { drawMenuBar() } onChange: { [weak self] in Task { @MainActor in self?.observeMenuBar() } }
+    }
+
+    private func drawMenuBar() {
+        let waiting = store.requests.count, h = store.headline
+        item.button?.image = Buoy.image(used: h?.1.usedPercent, needsYou: waiting > 0)
+        let text: String
+        if waiting > 0 { text = "\(waiting)" }
+        else if store.menuBarAccount != "none", let l = h?.1 { text = Fmt.percent(store.showLeft ? 100 - l.usedPercent : l.usedPercent) }
+        else { text = "" }
+        item.button?.title = text.isEmpty ? "" : " " + text
+        let spoken = waiting > 0 ? "\(waiting) sessions need you" : h.map { "\(store.name($0.0)) \($0.1.name), \(Fmt.percent($0.1.usedPercent)) used" } ?? "No limits yet"
+        item.button?.setAccessibilityLabel("UsagePal, " + spoken)
+        item.button?.toolTip = spoken
+    }
+
+    // MARK: Panel
+
+    @objc private func toggle() {
+        // Clicking the icon first closes the open panel (it loses focus), so don't reopen it at once.
+        if panel.isVisible { hide() } else if Date().timeIntervalSince(closedAt) > 0.25 { show() }
+    }
+
+    private func show() {
+        guard let b = item.button, let w = b.window else { return }
+        let r = w.convertToScreen(b.convert(b.bounds, to: nil)), s = (w.screen ?? NSScreen.main)?.visibleFrame ?? .zero
+        let size = panel.contentView?.fittingSize ?? NSSize(width: 400, height: 500)
+        panel.setFrame(NSRect(x: min(max(r.midX - size.width / 2, s.minX + 8), s.maxX - size.width - 8), y: min(r.minY, s.maxY) - 6 - size.height, width: size.width, height: size.height), display: true)
+        panel.makeKeyAndOrderFront(nil)
+        startFitting()
+        clickMonitor = clickMonitor ?? NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in Task { @MainActor in self?.hide() } }
+    }
+
+    private func hide() {
+        if panel.isVisible { closedAt = .now }
+        panel.orderOut(nil)
+        fitTimer?.invalidate()
+        fitTimer = nil
+        if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+    }
+
+    func windowDidResignKey(_ n: Notification) { if n.object as? NSWindow === panel, !CommandLine.arguments.contains("--open") { hide() } }
+
+    private var fitTimer: Timer?
+    // ponytail: polls the wanted height only while the panel is open; switch to a size callback if it ever shows in a profile
+    private func startFitting() {
+        fitTimer?.invalidate()
+        fitTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { if let self { self.fit(self.panel) } } }
+    }
+
+    // MARK: Cards
+
+    private func observeCards() {
+        withObservationTracking { _ = store.notices.map(\.id); _ = store.cardRequests.map(\.id) } onChange: { [weak self] in Task { @MainActor in self?.observeCards() } }
+        guard !(store.notices.isEmpty && store.cardRequests.isEmpty) else { cards.orderOut(nil); return }
+        DispatchQueue.main.async { [self] in
+            let appearing = !cards.isVisible
+            let screen = appearing ? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main : cards.screen
+            let s = cards.contentView?.fittingSize ?? .zero, v = screen?.visibleFrame ?? .zero
+            cards.setFrame(NSRect(x: v.maxX - s.width - 4, y: v.maxY - s.height - 4, width: s.width, height: s.height), display: true)
+            cards.orderFrontRegardless()
+        }
+    }
+
+    // MARK: Settings
+
+    private func showSettings() {
+        hide()
+        if settings == nil {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: store, updates: updates)))
+            w.title = "UsagePal Settings"
+            w.styleMask = [.titled, .closable, .miniaturizable]
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.center()
+            settings = w
+        }
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        settings?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ n: Notification) { if n.object as? NSWindow === settings { NSApp.setActivationPolicy(.accessory) } }
+}
+
+// Treat a terminate signal as a normal quit, so hooks are removed and a waiting update is installed.
+signal(SIGTERM, SIG_IGN)
+let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+terminate.setEventHandler { NSApp.terminate(nil) }
+terminate.resume()
+
+let app = NSApplication.shared
+let delegate = MainActor.assumeIsolated { AppDelegate() }
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

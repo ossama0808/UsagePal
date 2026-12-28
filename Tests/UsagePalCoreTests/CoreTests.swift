@@ -155,3 +155,19 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         #expect(try await ix.sessions().count == 1)
     }
 }
+
+@Suite struct LiveTests {
+    @Test func claudeFile() {
+        let d = Data(#"{"pid":42,"sessionId":"S","status":"busy","statusUpdatedAt":1800000000000,"name":"n"}"#.utf8)
+        #expect(LiveSessions.parse(d) { _ in true } == LiveClaudeSession(id: "S", pid: 42, name: "n", status: .working, since: now))
+        #expect(LiveSessions.parse(d) { _ in false } == nil)
+    }
+    @Test func codexAndResume() {
+        var s = SessionRecord(id: "C1", provider: .codex, home: "/x", path: "", title: nil, cwd: "/a/it's; rm", branch: nil, startedAt: now, lastAt: now, prompts: 0, tools: 0, lastPrompt: nil, inTurn: true, archived: false, background: false)
+        #expect(LiveSessions.codex(s, now: now) == .working && LiveSessions.codex(s, now: now + 3600) == .ended)
+        s.inTurn = false
+        #expect(LiveSessions.codex(s, now: now + 60) == .idle)
+        #expect(LiveSessions.resumeCommand(s) == #"cd '/a/it'\''s; rm' && CODEX_HOME='/x' codex resume 'C1'"#)
+        #expect(LiveSessions.ancestors(of: getpid()).first == getppid())
+    }
+}

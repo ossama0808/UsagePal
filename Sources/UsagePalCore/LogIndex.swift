@@ -1,6 +1,9 @@
 import Foundation
 
 public struct DayUsage: Hashable, Sendable {
+    public init(day: String, provider: Provider, model: String, tokens: Int, requests: Int, cost: Double?) {
+        self.day = day; self.provider = provider; self.model = model; self.tokens = tokens; self.requests = requests; self.cost = cost
+    }
     public var day: String // yyyy-MM-dd, local time
     public var provider: Provider
     public var model: String
@@ -11,6 +14,9 @@ public struct DayUsage: Hashable, Sendable {
 }
 
 public struct SessionRecord: Identifiable, Hashable, Sendable {
+    public init(id: String, provider: Provider, home: String, path: String, title: String?, cwd: String?, branch: String?, startedAt: Date, lastAt: Date, prompts: Int, tools: Int, lastPrompt: String?, inTurn: Bool, archived: Bool, background: Bool) {
+        self.id = id; self.provider = provider; self.home = home; self.path = path; self.title = title; self.cwd = cwd; self.branch = branch; self.startedAt = startedAt; self.lastAt = lastAt; self.prompts = prompts; self.tools = tools; self.lastPrompt = lastPrompt; self.inTurn = inTurn; self.archived = archived; self.background = background
+    }
     public var id: String
     public var provider: Provider
     public var home: String
@@ -25,12 +31,16 @@ public struct SessionRecord: Identifiable, Hashable, Sendable {
     public var lastPrompt: String?
     public var inTurn: Bool
     public var archived: Bool
+    public var background: Bool
 
     public var project: String { cwd.map { ($0 as NSString).lastPathComponent } ?? "Unknown folder" }
     public var displayTitle: String { title ?? lastPrompt.map { String($0.prefix(60)) } ?? project }
 }
 
 public struct SessionUsage: Sendable, Equatable {
+    public init(tokens: TokenCounts = TokenCounts(), requests: Int = 0, cost: Double? = 0, models: [String: Int] = [:]) {
+        self.tokens = tokens; self.requests = requests; self.cost = cost; self.models = models
+    }
     public var tokens = TokenCounts()
     public var requests = 0
     public var cost: Double? = 0
@@ -51,7 +61,7 @@ public actor LogIndex {
         CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
         CREATE INDEX IF NOT EXISTS usage_session ON usage(session);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, provider TEXT, home TEXT, path TEXT, title TEXT, cwd TEXT, branch TEXT,
-          started REAL, last REAL, prompts INTEGER, tools INTEGER, last_prompt TEXT, in_turn INTEGER, archived INTEGER DEFAULT 0);
+          started REAL, last REAL, prompts INTEGER, tools INTEGER, last_prompt TEXT, in_turn INTEGER, background INTEGER, archived INTEGER DEFAULT 0);
         CREATE INDEX IF NOT EXISTS sessions_last ON sessions(last);
         """)
     }
@@ -64,7 +74,7 @@ public actor LogIndex {
         var customTitle = false
         var prompts = 0, tools = 0, lastTotal = 0, historyStart = 0
         var started: Double?, last: Double?
-        var inTurn = false, subagent = false
+        var inTurn = false, subagent = false, background = false
     }
 
     /// Returns true when anything changed.
@@ -136,11 +146,11 @@ public actor LogIndex {
     private func saveSession(_ s: FileState, _ a: Account, _ path: String) throws {
         guard let id = s.session, let started = s.started, let last = s.last, !s.subagent else { return }
         try db.run("""
-        INSERT INTO sessions(id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO sessions(id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,background) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET path=excluded.path, title=COALESCE(excluded.title,title), cwd=excluded.cwd, branch=excluded.branch,
           started=MIN(started,excluded.started), last=excluded.last, prompts=excluded.prompts, tools=excluded.tools,
-          last_prompt=excluded.last_prompt, in_turn=excluded.in_turn, archived=CASE WHEN excluded.last>last THEN 0 ELSE archived END
-        """, [id, a.provider.rawValue, a.directory, path, s.title, s.cwd, s.branch, started, last, s.prompts, s.tools, s.lastPrompt, s.inTurn ? 1 : 0])
+          last_prompt=excluded.last_prompt, in_turn=excluded.in_turn, background=excluded.background, archived=CASE WHEN excluded.last>last THEN 0 ELSE archived END
+        """, [id, a.provider.rawValue, a.directory, path, s.title, s.cwd, s.branch, started, last, s.prompts, s.tools, s.lastPrompt, s.inTurn ? 1 : 0, s.background ? 1 : 0])
     }
 
     private static func has(_ b: UnsafeRawBufferPointer, _ needle: StaticString) -> Bool {
@@ -172,7 +182,11 @@ public actor LogIndex {
         case "ai-title": if !s.customTitle, let t = o["aiTitle"] as? String { s.title = t }
         case "custom-title": if let t = o["customTitle"] as? String { s.title = t; s.customTitle = true }
         case "user":
-            if s.cwd == nil { s.cwd = o["cwd"] as? String }
+            if s.cwd == nil {
+                s.cwd = o["cwd"] as? String
+                // Started by another program (plugins, scripts), not typed by a person.
+                s.background = (o["entrypoint"] as? String)?.hasPrefix("sdk") == true
+            }
             if let g = o["gitBranch"] as? String, !g.isEmpty, g != "HEAD" { s.branch = g }
             touch(&s, ts)
             guard o["isMeta"] as? Bool != true, o["isSidechain"] as? Bool != true, let m = o["message"] as? [String: Any] else { return }
@@ -288,17 +302,17 @@ public actor LogIndex {
         return u
     }
 
-    public func sessions(search: String = "", limit: Int = 200, includeArchived: Bool = false) throws -> [SessionRecord] {
+    public func sessions(search: String = "", limit: Int = 200, includeArchived: Bool = false, includeBackground: Bool = true) throws -> [SessionRecord] {
         var out: [SessionRecord] = []
         let q = "%" + search.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
         try db.run("""
-        SELECT id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,archived FROM sessions
-        WHERE (archived=0 OR ?1) AND (IFNULL(title,'')||' '||IFNULL(cwd,'')||' '||IFNULL(branch,'')||' '||IFNULL(last_prompt,'')) LIKE ?2 ESCAPE '\\'
+        SELECT id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,archived,background FROM sessions
+        WHERE (archived=0 OR ?1) AND (background=0 OR ?4) AND (IFNULL(title,'')||' '||IFNULL(cwd,'')||' '||IFNULL(branch,'')||' '||IFNULL(last_prompt,'')) LIKE ?2 ESCAPE '\\'
         ORDER BY last DESC LIMIT ?3
-        """, [includeArchived ? 1 : 0, q, limit]) { r in
+        """, [includeArchived ? 1 : 0, q, limit, includeBackground ? 1 : 0]) { r in
             guard let id = r.string(0), let p = Provider(rawValue: r.string(1) ?? ""), let s = r.date(7), let l = r.date(8) else { return }
             out.append(SessionRecord(id: id, provider: p, home: r.string(2) ?? "", path: r.string(3) ?? "", title: r.string(4), cwd: r.string(5), branch: r.string(6),
-                                     startedAt: s, lastAt: l, prompts: r.int(9), tools: r.int(10), lastPrompt: r.string(11), inTurn: r.int(12) == 1, archived: r.int(13) == 1))
+                                     startedAt: s, lastAt: l, prompts: r.int(9), tools: r.int(10), lastPrompt: r.string(11), inTurn: r.int(12) == 1, archived: r.int(13) == 1, background: r.int(14) == 1))
         }
         return out
     }
