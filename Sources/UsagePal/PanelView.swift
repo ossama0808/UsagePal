@@ -151,8 +151,9 @@ struct NowView: View {
             }
             if !store.requests.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    SectionTitle("Needs you")
-                    ForEach(store.requests) { r in Card { RequestView(store: store, request: r).id(r.id) } }
+                    SectionTitle("Needs you", trailing: store.requests.count > 1 ? "\(store.requests.count - 1) more waiting" : nil)
+                    // One at a time: the next one arrives as a new, unarmed view, never under a click meant for this one.
+                    ForEach(store.requests.prefix(1)) { r in Card { RequestView(store: store, request: r).id(r.id) } }
                 }
             }
             if store.accounts.isEmpty {
@@ -444,7 +445,7 @@ struct SessionView: View {
                     let st = live?.status ?? .ended
                     Label("\(st.label), last active \(Fmt.ago(s.lastAt, now: store.now))", systemImage: st.symbol).foregroundStyle(st.color)
                 }
-                ForEach(store.requests.filter { $0.session == id }) { r in Card { RequestView(store: store, request: r).id(r.id) } }
+                ForEach(store.requests.filter { $0.session == id }.prefix(1)) { r in Card { RequestView(store: store, request: r).id(r.id) } }
                 HStack {
                     if live?.pid != nil { Button("Show terminal") { store.showApp(id) } } else { Button("Resume") { store.resume(s) }.help("Opens this session in your terminal") }
                     Button(copied ? "Copied" : "Copy command") { store.copyResume(s); copied = true }
@@ -482,7 +483,7 @@ struct SessionView: View {
         }
         .task(id: live?.record.lastAt) {
             usage = await store.usage(id)
-            if live == nil { found = await store.search("").first { $0.id == id } }
+            if live == nil { found = await store.session(id) }
         }
     }
 }
@@ -591,7 +592,7 @@ struct HistoryView: View {
 
     private static func date(_ s: String) -> Date? {
         let p = s.split(separator: "-").compactMap { Int($0) }
-        return p.count == 3 ? Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) : nil
+        return p.count == 3 ? Store.gregorian.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) : nil
     }
 
     private func chart(_ days: [DayUsage]) -> some View {

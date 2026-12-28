@@ -51,6 +51,10 @@ import Testing
         try "oops".write(toFile: d + "/real/s.json", atomically: true, encoding: .utf8)
         #expect(throws: HookInstaller.Failure.self) { try HookInstaller.edit(a, add: mine) }
         #expect(try String(contentsOfFile: d + "/real/s.json", encoding: .utf8) == "oops")
+        // The linked drive isn't connected: leave the link alone.
+        try fm.removeItem(atPath: d + "/real/s.json")
+        #expect(throws: HookInstaller.Failure.self) { try HookInstaller.edit(a, add: mine) }
+        #expect(try fm.destinationOfSymbolicLink(atPath: d + "/hooks.json") == d + "/real/s.json")
     }
 }
 

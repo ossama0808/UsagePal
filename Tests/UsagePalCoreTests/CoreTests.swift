@@ -133,6 +133,24 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         #expect(u.models == ["gpt-6-astra": 220])
     }
 
+    @Test func handMadeForkCountsOnlyNewUsage() async throws {
+        func tc(_ time: String, _ total: Int) -> String {
+            #"{"type":"event_msg","timestamp":"2026-12-28T\#(time)Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":\#(total)},"last_token_usage":{"input_tokens":10,"total_tokens":10}}}}"# + "\n"
+        }
+        func head(_ id: String, _ t: String, _ extra: String = "") -> String { #"{"type":"session_meta","timestamp":"2026-12-28T\#(t)Z","payload":{"id":"\#(id)"\#(extra)}}"# + "\n" }
+        _ = try write("real/2026/a.jsonl", head("P", "10:00:00") + tc("10:01:00", 10) + tc("10:02:00", 20))
+        _ = try write("real/2026/b.jsonl", head("F", "11:00:00", #","forked_from_id":"P""#) + tc("10:01:00", 10) + tc("11:00:01", 20) + tc("11:05:00", 30))
+        // The folder itself is a link, as with dotfiles or a second drive.
+        try FileManager.default.createSymbolicLink(atPath: dir + "/sessions", withDestinationPath: dir + "/real")
+        let ix = try LogIndex(path: dir + "/db")
+        let a = Account(provider: .codex, directory: dir)
+        await ix.refresh([a])
+        #expect(try await ix.usage(session: "P").requests == 2)
+        #expect(try await ix.usage(session: "F").requests == 1)
+        #expect(try await ix.session(id: "F")?.id == "F")
+        #expect(try await ix.session(id: "nope") == nil)
+    }
+
     @Test func databaseIsPrivate() async throws {
         _ = try write("projects/x/S1.jsonl", prompt)
         FileManager.default.createFile(atPath: dir + "/db", contents: nil, attributes: [.posixPermissions: 0o644])
@@ -159,8 +177,26 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
 @Suite struct LiveTests {
     @Test func claudeFile() {
         let d = Data(#"{"pid":42,"sessionId":"S","status":"busy","statusUpdatedAt":1800000000000,"name":"n"}"#.utf8)
-        #expect(LiveSessions.parse(d) { _ in true } == LiveClaudeSession(id: "S", pid: 42, name: "n", status: .working, since: now))
-        #expect(LiveSessions.parse(d) { _ in false } == nil)
+        #expect(LiveSessions.parse(d) { _, _ in true } == LiveClaudeSession(id: "S", pid: 42, name: "n", status: .working, since: now))
+        #expect(LiveSessions.parse(d) { _, _ in false } == nil)
+    }
+    @Test func reusedProcessNumberIsNotTheSession() throws {
+        let h = NSTemporaryDirectory() + "usagepal-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: h + "/sessions", withIntermediateDirectories: true)
+        func put(_ ms: Double) throws { try Data(#"{"pid":\#(getpid()),"sessionId":"S","status":"idle","statusUpdatedAt":\#(ms)}"#.utf8).write(to: URL(fileURLWithPath: h + "/sessions/1.json")) }
+        try put(Date().timeIntervalSince1970 * 1000)
+        #expect(LiveSessions.claude(home: h).count == 1)
+        try put(1_000_000)
+        #expect(LiveSessions.claude(home: h).isEmpty)
+    }
+    @Test func openTranscriptIsInUse() throws {
+        let p = NSTemporaryDirectory() + "usagepal-" + UUID().uuidString
+        try Data().write(to: URL(fileURLWithPath: p))
+        let s = SessionRecord(id: "C1", provider: .codex, home: "/x", path: p, title: nil, cwd: nil, branch: nil, startedAt: now, lastAt: now, prompts: 0, tools: 0, lastPrompt: nil, inTurn: false, archived: false, background: false)
+        #expect(!LiveSessions.isInUse(s))
+        let h = FileHandle(forReadingAtPath: p)!
+        #expect(LiveSessions.isInUse(s))
+        try h.close()
     }
     @Test func codexAndResume() {
         var s = SessionRecord(id: "C1", provider: .codex, home: "/x", path: "", title: nil, cwd: "/a/it's; rm", branch: nil, startedAt: now, lastAt: now, prompts: 0, tools: 0, lastPrompt: nil, inTurn: true, archived: false, background: false)
@@ -173,5 +209,26 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         let r = Shell.run("/bin/sh", ["-c", "printf %s " + Shell.quote(nasty)], timeout: 5)
         #expect(r.map { Array($0.out) } == Array(nasty.utf8))
         #expect(LiveSessions.ancestors(of: getpid()).first == getppid())
+    }
+}
+
+@Suite struct CodexServerTests {
+    func script(_ body: String) throws -> String {
+        let p = NSTemporaryDirectory() + "usagepal-" + UUID().uuidString
+        try ("#!/bin/sh\n" + body).write(toFile: p, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: p)
+        return p
+    }
+    @Test func answers() throws {
+        let r = try CodexUsage.request(script(#"read a; read b; read c; echo noise; echo '{"id":1,"result":{"ok":1}}'"#), home: "/tmp", timeout: 5)
+        #expect(r["ok"] as? Int == 1)
+    }
+    /// Without the pipe guard, the early exit would kill this whole test process.
+    @Test func earlyExitAndHungChildEndAsErrors() throws {
+        let quits = try script("exit 1")
+        for _ in 0..<5 { #expect(throws: UsageError.self) { try CodexUsage.request(quits, home: "/tmp", timeout: 5) } }
+        let t = Date()
+        #expect(throws: UsageError.self) { try CodexUsage.request(script("sleep 6 & wait"), home: "/tmp", timeout: 1) }
+        #expect(Date().timeIntervalSince(t) < 4)
     }
 }

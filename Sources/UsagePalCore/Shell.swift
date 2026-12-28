@@ -47,6 +47,7 @@ public enum Shell {
         p.standardInput = input == nil ? FileHandle.nullDevice : inp
         let done = DispatchSemaphore(value: 0), read = DispatchSemaphore(value: 0)
         p.terminationHandler = { _ in done.signal() }
+        ignoreBrokenPipe(inp)
         do { try p.run() } catch { return nil }
         let box = Box()
         DispatchQueue.global().async { box.data = out.fileHandleForReading.readDataToEndOfFile(); read.signal() }
@@ -65,6 +66,9 @@ public enum Shell {
         guard read.wait(timeout: .now() + 2) == .success else { return Result(status: -1, out: Data(), timedOut: true) }
         return Result(status: p.terminationStatus, out: box.data, timedOut: timedOut)
     }
+
+    /// Without this, writing to a program that has already exited kills UsagePal.
+    static func ignoreBrokenPipe(_ p: Pipe) { _ = fcntl(p.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) }
 
     private final class Box: @unchecked Sendable { var data = Data() }
 }

@@ -186,8 +186,10 @@ final class Store {
         firstIndexDone = true
     }
 
+    /// History days are stored as Gregorian dates, whatever calendar the Mac shows.
+    static let gregorian = Calendar(identifier: .gregorian)
     static func dayKey(_ d: Date) -> String {
-        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        let c = gregorian.dateComponents([.year, .month, .day], from: d)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
 
@@ -227,6 +229,7 @@ final class Store {
         if demo { return SessionUsage(tokens: TokenCounts(input: 1200, cacheRead: 5_400_000, cacheWrite1h: 310_000, output: 42_000), requests: 61, cost: 4.4, models: ["claude-opus-5-6": 5_753_200]) }
         return try? await index?.usage(session: id)
     }
+    func session(_ id: String) async -> SessionRecord? { try? await index?.session(id: id) }
     func search(_ q: String) async -> [SessionRecord] { (try? await index?.sessions(search: q, limit: 100, includeArchived: true, includeBackground: showBackground)) ?? [] }
 
     // MARK: Limits shown
@@ -333,6 +336,11 @@ final class Store {
 
     func trash(_ s: SessionRecord) {
         Task {
+            guard await !Task.detached(operation: { LiveSessions.isInUse(s) }).value else {
+                problem = "“\(s.displayTitle)” is still open. Close it first, then move it to the Trash."
+                route = .now
+                return
+            }
             do {
                 var out: NSURL?
                 try FileManager.default.trashItem(at: URL(fileURLWithPath: s.path), resultingItemURL: &out)
@@ -402,6 +410,7 @@ final class Store {
         sessions = [s("1", .claude, "Payment webhook retry", "api", .needsYou, 40), s("2", .codex, "Checkout tests", "shop", .working, 720), s("3", .claude, "Docs cleanup", "site", .working, 180),
                     s("4", .claude, "Upgrade dependencies", "shop", .idle, 1500), s("5", .codex, "Fix login redirect", "api", .ended, 30000)]
         requests = [PermissionRequest(provider: .claude, session: "1", cwd: "/Users/me/api", tool: "Bash", input: Data(#"{"command":"npm run migrate -- --env staging"}"#.utf8))]
+        if CommandLine.arguments.contains("--ask") { requests = [] }
         if CommandLine.arguments.contains("--long") {
             let c = (1...30).map { "echo step \($0)" }.joined(separator: "\\n")
             requests = [PermissionRequest(provider: .codex, session: "2", cwd: "/Users/me/shop", tool: "Bash", input: Data("{\"command\":\"\(c)\"}".utf8))]

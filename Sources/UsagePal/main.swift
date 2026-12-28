@@ -3,9 +3,8 @@ import SwiftUI
 import UsagePalCore
 
 final class KeyPanel: NSPanel {
-    var takesKeyboard = true
     var onEscape: (() -> Void)?
-    override var canBecomeKey: Bool { takesKeyboard }
+    override var canBecomeKey: Bool { true }
     // SwiftUI only sees Escape when one of its views has focus, so catch it here.
     override func sendEvent(_ e: NSEvent) {
         if e.type == .keyDown, e.keyCode == 53, let onEscape { onEscape() } else { super.sendEvent(e) }
@@ -35,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
-        panel = makePanel(PanelView(store: store, openSettings: { [weak self] in self?.showSettings() }), key: true)
+        panel = makePanel(PanelView(store: store, openSettings: { [weak self] in self?.showSettings() }))
         panel.contentView?.layer?.cornerRadius = 12
         panel.contentView?.layer?.masksToBounds = true
         panel.title = "UsagePal"
@@ -48,9 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             default: hide()
             }
         }
-        cards = makePanel(CardStack(store: store) { [weak self] r in self?.store.route = r; self?.show() }, key: false)
+        cards = makePanel(CardStack(store: store) { [weak self] r in self?.store.route = r; self?.show() })
         cards.title = "UsagePal notices"
         cards.level = .statusBar
+        cards.becomesKeyOnlyIfNeeded = true // takes the keyboard only when you click its answer field
         cards.hasShadow = false
         observeMenuBar()
         observeCards()
@@ -61,9 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ n: Notification) { store.shutDown() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { show(); return true }
 
-    private func makePanel<V: View>(_ v: V, key: Bool) -> KeyPanel {
+    private func makePanel<V: View>(_ v: V) -> KeyPanel {
         let p = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.takesKeyboard = key
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
@@ -182,6 +181,12 @@ terminate.setEventHandler { NSApp.terminate(nil) }
 terminate.resume()
 
 let app = NSApplication.shared
+// Two copies would fight over the prompt connection and remove each other's hooks.
+if !CommandLine.arguments.contains("--demo"), let id = Bundle.main.bundleIdentifier,
+   let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0.processIdentifier != getpid() && !$0.isTerminated }) {
+    if let u = other.bundleURL { NSWorkspace.shared.open(u) }
+    exit(0)
+}
 let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
 app.setActivationPolicy(.accessory)

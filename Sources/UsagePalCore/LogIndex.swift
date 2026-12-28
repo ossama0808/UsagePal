@@ -74,6 +74,7 @@ public actor LogIndex {
         var customTitle = false
         var prompts = 0, tools = 0, lastTotal = 0, historyStart = 0
         var started: Double?, last: Double?
+        var parent: String?, forkedAt: Double?
         var inTurn = false, subagent = false, background = false
     }
 
@@ -94,8 +95,9 @@ public actor LogIndex {
 
     static func logFiles(_ a: Account) -> [String] {
         let root = a.directory + (a.provider == .claude ? "/projects" : "/sessions")
-        guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: root), includingPropertiesForKeys: nil) else { return [] }
+        guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: root).resolvingSymlinksInPath(), includingPropertiesForKeys: nil) else { return [] }
         return e.compactMap { ($0 as? URL)?.path }.filter { $0.hasSuffix(".jsonl") }
+            .sorted() // Codex paths start with the date, so a parent is read before its forks
     }
 
     func ingest(_ path: String, account: Account) throws -> Bool {
@@ -222,6 +224,7 @@ public actor LogIndex {
             s.branch = (p["git"] as? [String: Any])?["branch"] as? String
             s.subagent = (p["source"] as? [String: Any])?["subagent"] != nil
             s.historyStart = (p["subagent_history_start_ordinal"] as? NSNumber)?.intValue ?? 0
+            if let f = p["forked_from_id"] as? String { s.parent = f; s.forkedAt = ts }
             touch(&s, ts)
         case "turn_context": s.model = p["model"] as? String ?? s.model
         case "response_item":
@@ -244,6 +247,12 @@ public actor LogIndex {
                 defer { s.lastTotal = sum }
                 // Repeated events and history copied from a parent session are not new usage.
                 guard sum != s.lastTotal, (ordinal ?? .max) >= s.historyStart else { return }
+                if let parent = s.parent, s.historyStart == 0 {
+                    // A session forked by hand starts with a copy of its parent's events.
+                    var copied = ts < s.forkedAt ?? 0
+                    try db.run("SELECT 1 FROM usage WHERE id=?", ["codex:\(parent):\(sum)"]) { _ in copied = true }
+                    if copied { return }
+                }
                 let read = n(last, "cached_input_tokens"), write = n(last, "cache_write_input_tokens")
                 let t = TokenCounts(input: max(n(last, "input_tokens") - read - write, 0), cacheRead: read, cacheWrite5m: write, output: n(last, "output_tokens"))
                 try add("codex:\(session):\(sum)", a, session, ts, s.model ?? "unknown", t)
@@ -302,19 +311,23 @@ public actor LogIndex {
         return u
     }
 
-    public func sessions(search: String = "", limit: Int = 200, includeArchived: Bool = false, includeBackground: Bool = true) throws -> [SessionRecord] {
+    public func sessions(search: String = "", limit: Int = 200, includeArchived: Bool = false, includeBackground: Bool = true, id: String? = nil) throws -> [SessionRecord] {
         var out: [SessionRecord] = []
         let q = "%" + search.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
         try db.run("""
         SELECT id,provider,home,path,title,cwd,branch,started,last,prompts,tools,last_prompt,in_turn,archived,background FROM sessions
-        WHERE (archived=0 OR ?1) AND (background=0 OR ?4) AND (IFNULL(title,'')||' '||IFNULL(cwd,'')||' '||IFNULL(branch,'')||' '||IFNULL(last_prompt,'')) LIKE ?2 ESCAPE '\\'
+        WHERE (archived=0 OR ?1) AND (background=0 OR ?4) AND (?5 IS NULL OR id=?5) AND (IFNULL(title,'')||' '||IFNULL(cwd,'')||' '||IFNULL(branch,'')||' '||IFNULL(last_prompt,'')) LIKE ?2 ESCAPE '\\'
         ORDER BY last DESC LIMIT ?3
-        """, [includeArchived ? 1 : 0, q, limit, includeBackground ? 1 : 0]) { r in
+        """, [includeArchived ? 1 : 0, q, limit, includeBackground ? 1 : 0, id]) { r in
             guard let id = r.string(0), let p = Provider(rawValue: r.string(1) ?? ""), let s = r.date(7), let l = r.date(8) else { return }
             out.append(SessionRecord(id: id, provider: p, home: r.string(2) ?? "", path: r.string(3) ?? "", title: r.string(4), cwd: r.string(5), branch: r.string(6),
                                      startedAt: s, lastAt: l, prompts: r.int(9), tools: r.int(10), lastPrompt: r.string(11), inTurn: r.int(12) == 1, archived: r.int(13) == 1, background: r.int(14) == 1))
         }
         return out
+    }
+
+    public func session(id: String) throws -> SessionRecord? {
+        try sessions(limit: 1, includeArchived: true, id: id).first
     }
 
     public func setArchived(_ id: String, _ on: Bool) throws { try db.run("UPDATE sessions SET archived=? WHERE id=?", [on ? 1 : 0, id]) }

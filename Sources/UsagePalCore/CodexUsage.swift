@@ -20,12 +20,10 @@ public enum CodexUsage {
         p.standardInput = inp
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
+        Shell.ignoreBrokenPipe(inp)
         do { try p.run() } catch { throw UsageError.notInstalled }
-        // Closing the pipe or killing the process ends the read loop below, so a hung server can't hang UsagePal.
-        let watchdog = DispatchWorkItem { kill(p.processIdentifier, SIGKILL) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        let deadline = Date().addingTimeInterval(timeout), fd = out.fileHandleForReading.fileDescriptor
         defer {
-            watchdog.cancel()
             try? inp.fileHandleForWriting.close()
             if p.isRunning { p.terminate() }
         }
@@ -40,9 +38,14 @@ public enum CodexUsage {
         }
         var buf = Data()
         while true {
-            let d = out.fileHandleForReading.availableData
-            if d.isEmpty { throw UsageError.server("its local server didn't answer") }
-            buf.append(d)
+            // Wait with a deadline: codex can be a wrapper whose child keeps the pipe open after the wrapper is gone.
+            var f = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let left = Int32(max(deadline.timeIntervalSinceNow, 0) * 1000), r = poll(&f, 1, left)
+            if r < 0, errno == EINTR { continue }
+            var chunk = [UInt8](repeating: 0, count: 65536)
+            let n = r > 0 ? read(fd, &chunk, chunk.count) : 0
+            guard n > 0 else { throw UsageError.server("its local server didn't answer") }
+            buf.append(contentsOf: chunk[..<n])
             while let i = buf.firstIndex(of: 10) {
                 let line = buf[buf.startIndex..<i]
                 buf = Data(buf[(i + 1)...])

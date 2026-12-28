@@ -35,6 +35,8 @@ public enum HookInstaller {
         // Settings are often a link into a dotfiles folder: change the real file, not the link.
         let path = URL(fileURLWithPath: settingsPath(a)).resolvingSymlinksInPath().path
         let fm = FileManager.default
+        // A link to a drive that isn't connected: the real settings exist somewhere, so don't replace the link.
+        if !fm.fileExists(atPath: path), (try? fm.destinationOfSymbolicLink(atPath: settingsPath(a))) != nil { throw Failure.unreadableSettings(path) }
         let old = fm.fileExists(atPath: path) ? try String(contentsOfFile: path, encoding: .utf8) : nil
         guard let new = rewrite(old ?? "{}", add: add) else { throw Failure.unreadableSettings(path) }
         if new == old { return }
