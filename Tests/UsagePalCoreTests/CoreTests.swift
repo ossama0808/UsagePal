@@ -232,3 +232,20 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         #expect(Date().timeIntervalSince(t) < 4)
     }
 }
+
+@Test(arguments: [(0.0, 0), (13.4, 13), (13.9, 14), (99.6, 100), (104, 100)])
+func shownPercentRoundsLikeAnthropic(_ used: Double, _ shown: Int) {
+    let l = LimitWindow(id: "w", name: "Weekly", usedPercent: used, resetsAt: nil, duration: nil)
+    #expect(l.percent() == shown)
+    #expect(l.percent(left: true) == 100 - shown)
+}
+
+@Test func menuBarShowsSessionUntilAnotherLimitRunsOut() {
+    let t = Date()
+    func snap(_ weekly: Double) -> UsageSnapshot {
+        UsageSnapshot(plan: nil, limits: [LimitWindow(id: "w", name: "Weekly", usedPercent: weekly, resetsAt: t + 300_000, duration: 604_800),
+                                          LimitWindow(id: "s", name: "Session", usedPercent: 0, resetsAt: nil, duration: 18_000)], fetchedAt: t)
+    }
+    #expect(snap(13.9).headline(now: t)?.id == "s")
+    #expect(snap(100).headline(now: t)?.id == "w")
+}

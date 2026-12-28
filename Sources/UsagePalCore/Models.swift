@@ -38,6 +38,12 @@ public struct LimitWindow: Codable, Hashable, Identifiable, Sendable {
         self.resetsAt = resetsAt
         self.duration = duration
     }
+
+    /// The whole number to show, rounded the way Anthropic rounds it (13.9 is 14). "Left" is taken from it, so the two always add up to 100.
+    public func percent(left: Bool = false) -> Int {
+        let used = Int(min(max(usedPercent, 0), 100).rounded())
+        return left ? 100 - used : used
+    }
 }
 
 public struct UsageSnapshot: Codable, Hashable, Sendable {
@@ -128,6 +134,12 @@ public struct Pace: Equatable, Sendable {
 
 public extension UsageSnapshot {
     /// The limit that deserves attention: the one furthest along, worst status first.
+    /// The session limit, unless another limit is running out: that one matters more.
+    func headline(now: Date = Date()) -> LimitWindow? {
+        if let t = tightest(now: now), [.critical, .reached].contains(Pace(t, now: now).status) { return t }
+        return limits.min { $0.duration ?? .infinity < $1.duration ?? .infinity }
+    }
+
     func tightest(now: Date = Date()) -> LimitWindow? {
         func rank(_ s: PaceStatus) -> Int {
             switch s { case .reached: 4; case .critical: 3; case .fast: 2; case .onPace: 1; case .waitingForReset: 0 }

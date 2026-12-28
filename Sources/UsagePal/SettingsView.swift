@@ -21,6 +21,7 @@ struct SettingsView: View {
         Form {
             Picker("Show limits as", selection: $store.showLeft) { Text("Used").tag(false); Text("Left").tag(true) }
             Picker("Menu bar shows", selection: $store.menuBarAccount) {
+                Text("Session limit").tag("session")
                 Text("The fullest limit").tag("auto")
                 ForEach(store.accounts) { Text(store.name($0)).tag($0.id) }
                 Text("Icon only").tag("none")

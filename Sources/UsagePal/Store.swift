@@ -74,7 +74,7 @@ final class Store {
     var now = Date()
 
     var showLeft = false { didSet { defaults.set(showLeft, forKey: "showLeft") } }
-    var menuBarAccount = "auto" { didSet { defaults.set(menuBarAccount, forKey: "menuBarAccount") } }
+    var menuBarAccount = "session" { didSet { defaults.set(menuBarAccount, forKey: "menuBarAccount") } }
     var showBackground = false { didSet { defaults.set(showBackground, forKey: "showBackground"); Task { await reloadSessions() } } }
     var answerPrompts = false { didSet { if answerPrompts != oldValue { defaults.set(answerPrompts, forKey: "answerPrompts"); applyHooks() } } }
     var approvalOfferHidden = false { didSet { defaults.set(approvalOfferHidden, forKey: "approvalOfferHidden") } }
@@ -93,7 +93,7 @@ final class Store {
         self.demo = demo
         if demo { loadDemo(); return }
         showLeft = defaults.bool(forKey: "showLeft")
-        menuBarAccount = defaults.string(forKey: "menuBarAccount") ?? "auto"
+        menuBarAccount = defaults.string(forKey: "menuBarAccount") ?? "session"
         showBackground = defaults.bool(forKey: "showBackground")
         approvalOfferHidden = defaults.bool(forKey: "approvalOfferHidden")
         mutedNotices = load("mutedNotices") ?? []
@@ -134,6 +134,12 @@ final class Store {
         }
     }
 
+    /// Opening the panel should never show numbers that are minutes behind.
+    func refreshIfOld() {
+        let oldest = accounts.filter { !paused.contains($0.id) }.map { states[$0.id]?.snapshot?.fetchedAt ?? .distantPast }.min() ?? .now
+        if Date().timeIntervalSince(oldest) > 60 { Task { await refreshLimits() } }
+    }
+
     func refreshLimits(force: Bool = false) async {
         guard !refreshing, !demo else { return }
         refreshing = true
@@ -164,7 +170,7 @@ final class Store {
                 lastPace[key] = p.status
                 guard old != p.status, old != nil || p.status != .onPace else { continue }
                 if p.status == .reached { post(.limitReached, "\(name(a)): \(l.name.lowercased()) limit reached", l.resetsAt.map { "Resets \(Fmt.time($0))" } ?? "", .account(a.id)) }
-                else if p.status == .critical { post(.runningLow, "\(name(a)): \(l.name.lowercased()) limit running out", p.runsOutAt.map { "At this rate it runs out about \(Fmt.time($0))" } ?? "\(Fmt.percent(l.usedPercent)) used", .account(a.id)) }
+                else if p.status == .critical { post(.runningLow, "\(name(a)): \(l.name.lowercased()) limit running out", p.runsOutAt.map { "At this rate it runs out about \(Fmt.time($0))" } ?? "\(l.percent())% used", .account(a.id)) }
             }
         case .failure(let e):
             s.error = e
@@ -209,7 +215,7 @@ final class Store {
             return s
         }
         if firstIndexDone {
-            for s in new {
+            for s in new where !s.record.background { // nobody is waiting for a background helper
                 guard let old = lastStatus[s.id], old != s.status else { continue }
                 if old == .working, s.status == .idle { post(.turnFinished, s.record.displayTitle, "\(s.record.provider.name) in \(s.record.project) is ready for you", .session(s.id)) }
                 if s.status == .ended, s.record.provider == .claude { post(.sessionEnded, s.record.displayTitle, "\(s.record.provider.name) in \(s.record.project) has closed", .session(s.id)) }
@@ -238,6 +244,11 @@ final class Store {
 
     /// The limit shown in the menu bar.
     var headline: (Account, LimitWindow)? {
+        if menuBarAccount == "session" {
+            let all = accounts.filter { !paused.contains($0.id) }.compactMap { a in states[a.id]?.snapshot?.headline(now: now).map { (a, $0) } }
+                .filter { Pace($0.1, now: now).status != .waitingForReset }
+            return all.first { [.critical, .reached].contains(Pace($0.1, now: now).status) } ?? all.first
+        }
         let all = accounts.filter { !paused.contains($0.id) && (menuBarAccount == "auto" || menuBarAccount == $0.id) }
             .compactMap { a in states[a.id]?.snapshot?.tightest(now: now).map { (a, $0) } }
             .filter { Pace($0.1, now: now).status != .waitingForReset }

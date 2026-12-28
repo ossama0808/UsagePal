@@ -235,13 +235,13 @@ struct LimitView: View {
     var body: some View {
         let pace = Pace(limit, now: store.now), read = store.states[account.id]?.snapshot?.fetchedAt ?? .distantPast
         let stale = store.now.timeIntervalSince(read) > 900, reset = pace.status == .waitingForReset
-        let shown = store.showLeft ? 100 - limit.usedPercent : limit.usedPercent, word = store.showLeft ? "left" : "used"
+        let shown = "\(limit.percent(left: store.showLeft))%", word = store.showLeft ? "left" : "used"
         VStack(alignment: .leading, spacing: large ? 4 : 1) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(limit.name).foregroundStyle(large ? Color.ink : Color.secondaryInk)
                 Spacer()
                 if reset { Text("Window reset").foregroundStyle(Color.secondaryInk) } else {
-                    Text(Fmt.percent(shown)).font(.system(size: large ? 28 : 13, weight: .semibold)).monospacedDigit()
+                    Text(shown).font(.system(size: large ? 28 : 13, weight: .semibold)).monospacedDigit()
                     Text(word).foregroundStyle(Color.secondaryInk)
                 }
             }
@@ -256,7 +256,7 @@ struct LimitView: View {
             .font(.system(size: 12)).monospacedDigit()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(store.name(account)), \(limit.name), \(reset ? "window reset" : "\(Fmt.percent(shown)) \(word)"), \(statusText(pace, stale: stale, reset: reset)), as of \(Fmt.ago(read, now: store.now))"))
+        .accessibilityLabel(Text("\(store.name(account)), \(limit.name), \(reset ? "window reset" : "\(shown) \(word)"), \(statusText(pace, stale: stale, reset: reset)), as of \(Fmt.ago(read, now: store.now))"))
     }
 
     private func statusText(_ p: Pace, stale: Bool, reset: Bool) -> String {

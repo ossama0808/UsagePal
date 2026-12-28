@@ -97,10 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.image = Buoy.image(used: h?.1.usedPercent, needsYou: waiting > 0)
         let text: String
         if waiting > 0 { text = "\(waiting)" }
-        else if store.menuBarAccount != "none", let l = h?.1 { text = Fmt.percent(store.showLeft ? 100 - l.usedPercent : l.usedPercent) }
+        else if store.menuBarAccount != "none", let l = h?.1 { text = "\(l.percent(left: store.showLeft))%" }
         else { text = "" }
         item.button?.title = text.isEmpty ? "" : " " + text
-        let spoken = waiting > 0 ? "\(waiting) sessions need you" : h.map { "\(store.name($0.0)) \($0.1.name), \(Fmt.percent($0.1.usedPercent)) used" } ?? "No limits yet"
+        let spoken = waiting > 0 ? "\(waiting) sessions need you" : h.map { "\(store.name($0.0)) \($0.1.name), \($0.1.percent())% used" } ?? "No limits yet"
         item.button?.setAccessibilityLabel("UsagePal, " + spoken)
         item.button?.toolTip = spoken
     }
@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let size = panel.contentView?.fittingSize ?? NSSize(width: 400, height: 500)
         panel.setFrame(NSRect(x: min(max(r.midX - size.width / 2, s.minX + 8), s.maxX - size.width - 8), y: min(r.minY, s.maxY) - 6 - size.height, width: size.width, height: size.height), display: true)
         panel.makeKeyAndOrderFront(nil)
+        store.refreshIfOld()
         startFitting()
         clickMonitor = clickMonitor ?? NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in Task { @MainActor in self?.hide() } }
     }
