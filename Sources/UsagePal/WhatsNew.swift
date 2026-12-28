@@ -103,7 +103,7 @@ struct Wave: Shape {
     func path(in r: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: 0, y: r.maxY))
-        for x in stride(from: 0, through: r.width, by: 6) { p.addLine(to: CGPoint(x: x, y: height + CGFloat(sin(Double(x) / 46 + phase)) * height)) }
+        for x in stride(from: 0, through: r.width + 6, by: 6) { p.addLine(to: CGPoint(x: x, y: height + CGFloat(sin(Double(x) / 46 + phase)) * height)) }
         p.addLine(to: CGPoint(x: r.maxX, y: r.maxY))
         return p
     }

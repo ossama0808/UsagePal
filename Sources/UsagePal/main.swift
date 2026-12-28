@@ -97,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         p.contentView = FirstClickHost(rootView: WidgetView(store: store))
-        p.onClick = { [weak self] in self?.show() }
+        p.onClick = { [weak self, weak p] in self?.show(beside: p?.frame) }
         p.appearance = Look.shared.mode.appearance
         // Only a drag is saved, so an unplugged screen never overwrites the place you chose.
         p.onMoved = { [weak self, weak p] in
@@ -232,11 +232,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if panel.isVisible { hide() } else if Date().timeIntervalSince(closedAt) > 0.25 { show() }
     }
 
-    private func show() {
+    /// Under the menu bar icon, or next to the widget that was clicked, which may be on another screen.
+    private func show(beside f: NSRect? = nil) {
         guard let b = item.button, let w = b.window else { return }
         let r = w.convertToScreen(b.convert(b.bounds, to: nil)), s = (w.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         let size = panel.contentView?.fittingSize ?? NSSize(width: 400, height: 500)
         panel.setFrame(NSRect(x: min(max(r.midX - size.width / 2, s.minX + 8), s.maxX - size.width - 8), y: min(r.minY, s.maxY) - 6 - size.height, width: size.width, height: size.height), display: true)
+        if let f, let v = NSScreen.screens.first(where: { $0.frame.intersects(f) })?.visibleFrame {
+            let x = f.maxX + 10 + size.width <= v.maxX ? f.maxX + 10 : f.minX - 10 - size.width
+            panel.setFrameOrigin(NSPoint(x: max(x, v.minX + 8), y: max(min(f.maxY, v.maxY - 6) - size.height, v.minY + 8)))
+        }
         panel.makeKeyAndOrderFront(nil)
         store.refreshIfOld()
         startFitting()
