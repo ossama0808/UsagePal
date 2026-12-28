@@ -32,16 +32,30 @@ public struct PermissionRequest: Identifiable, Sendable, Equatable {
         for k in ["command", "file_path", "notebook_path", "url", "plan", "query", "pattern"] {
             if let s = o[k] as? String { parts.append(s); o[k] = nil; break }
             if let a = o[k] as? [String] {
-                parts.append(a.map { $0.range(of: #"^[\w@%+=:,./-]+$"#, options: .regularExpression) != nil ? $0 : "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " "))
+                parts.append(a.map { $0.range(of: #"^[A-Za-z0-9_@%+=:,./-]+$"#, options: .regularExpression) != nil ? $0 : Shell.quote($0) }.joined(separator: " "))
                 o[k] = nil
                 break
             }
         }
         for (k, v) in o.sorted(by: { $0.key < $1.key }) where !(v is NSNull) {
-            if let s = v as? String { parts.append("\(k): \(s)") }
+            // Indenting later lines stops one value from posing as another field.
+            if let s = v as? String { parts.append("\(k): " + s.replacingOccurrences(of: "\n", with: "\n    ", options: .literal)) }
             else if let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) { parts.append("\(k): " + String(decoding: d, as: UTF8.self)) }
         }
-        return parts.joined(separator: "\n")
+        return Self.visible(parts.joined(separator: "\n"))
+    }
+
+    /// Shows characters that could hide or reorder text (control, bidirectional, zero-width) as codes.
+    static func visible(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars {
+            switch u.properties.generalCategory {
+            case .control where u != "\n" && u != "\t", .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned:
+                out.append(contentsOf: "\\u{\(String(u.value, radix: 16, uppercase: true))}".unicodeScalars)
+            default: out.append(u)
+            }
+        }
+        return String(out)
     }
 
     public var questions: [AgentQuestion] {

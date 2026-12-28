@@ -402,6 +402,10 @@ final class Store {
         sessions = [s("1", .claude, "Payment webhook retry", "api", .needsYou, 40), s("2", .codex, "Checkout tests", "shop", .working, 720), s("3", .claude, "Docs cleanup", "site", .working, 180),
                     s("4", .claude, "Upgrade dependencies", "shop", .idle, 1500), s("5", .codex, "Fix login redirect", "api", .ended, 30000)]
         requests = [PermissionRequest(provider: .claude, session: "1", cwd: "/Users/me/api", tool: "Bash", input: Data(#"{"command":"npm run migrate -- --env staging"}"#.utf8))]
+        if CommandLine.arguments.contains("--long") {
+            let c = (1...30).map { "echo step \($0)" }.joined(separator: "\\n")
+            requests = [PermissionRequest(provider: .codex, session: "2", cwd: "/Users/me/shop", tool: "Bash", input: Data("{\"command\":\"\(c)\"}".utf8))]
+        }
         if CommandLine.arguments.contains("--question") {
             requests.append(PermissionRequest(provider: .claude, session: "3", cwd: "/Users/me/site", tool: "AskUserQuestion", input: Data(#"{"questions":[{"question":"Which docs should I tidy first?","header":"Docs","options":[{"label":"Getting started","description":"Most visited"},{"label":"API reference","description":"Most out of date"}]}]}"#.utf8)))
             post(.turnFinished, "Upgrade dependencies", "Claude Code in shop is ready for you", .session("4"))

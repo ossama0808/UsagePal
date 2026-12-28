@@ -5,7 +5,6 @@ import UsagePalCore
 struct PanelView: View {
     @Bindable var store: Store
     var openSettings: () -> Void
-    var close: () -> Void
     @State private var contentHeight: CGFloat = 320
 
     var body: some View {
@@ -27,7 +26,6 @@ struct PanelView: View {
         .tint(.action)
         .background(Color.canvas)
         .background { shortcuts }
-        .onExitCommand { if case .now = store.route { close() } else { goBack() } }
     }
 
     private var isDetail: Bool { switch store.route { case .account, .session: true; default: false } }
@@ -276,6 +274,8 @@ struct RequestView: View {
     var store: Store
     var request: PermissionRequest
     @State private var armed = false
+    @State private var readToEnd = false
+    @State private var detailHeight: CGFloat = 32
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
 
@@ -291,16 +291,19 @@ struct RequestView: View {
                 ScrollView {
                     Text(request.detail).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(8).environment(\.layoutDirection, .leftToRight)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
                 }
-                .frame(maxHeight: 140).fixedSize(horizontal: false, vertical: request.detail.count < 400)
+                .frame(height: min(detailHeight, 160))
+                .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height > 0 && $0.visibleRect.maxY >= $0.contentSize.height - 4 } action: { _, end in if end { readToEnd = true } }
                 .background(Color.ink.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
                 HStack {
                     Button("Deny") { store.answer(request, .deny) }.keyboardShortcut("d", modifiers: [.command, .shift])
-                    Button("Allow once") { store.answer(request, .allowOnce) }.keyboardShortcut("a", modifiers: [.command, .shift])
+                    Button("Allow once") { store.answer(request, .allowOnce) }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!readToEnd)
                     Spacer()
                     openButton
                 }
                 .disabled(!armed)
+                if !readToEnd, detailHeight > 160 { Text("Scroll to the end to allow this.").font(.system(size: 12)).foregroundStyle(Color.warning) }
             } else {
                 ForEach(qs, id: \.text) { question($0) }
                 HStack {

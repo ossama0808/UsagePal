@@ -168,6 +168,10 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         s.inTurn = false
         #expect(LiveSessions.codex(s, now: now + 60) == .idle)
         #expect(LiveSessions.resumeCommand(s) == #"cd '/a/it'\''s; rm' && CODEX_HOME='/x' codex resume 'C1'"#)
+        // Apostrophe plus a combining accent must not end the quoting.
+        let nasty = "/a/'\u{301}; touch /tmp/usagepal-pwned; '\u{301}"
+        let r = Shell.run("/bin/sh", ["-c", "printf %s " + Shell.quote(nasty)], timeout: 5)
+        #expect(r.map { Array($0.out) } == Array(nasty.utf8))
         #expect(LiveSessions.ancestors(of: getpid()).first == getppid())
     }
 }

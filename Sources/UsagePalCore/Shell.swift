@@ -3,6 +3,12 @@ import Foundation
 public enum Shell {
     public struct Result: Sendable { public var status: Int32; public var out: Data; public var timedOut: Bool }
 
+    /// Quotes one shell word. Literal matching matters: an apostrophe followed by a combining accent is a
+    /// single character to Swift, and would otherwise slip through and end the quoting.
+    public static func quote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''", options: .literal) + "'"
+    }
+
     static let toolPath: String = {
         let h = NSHomeDirectory()
         return ["\(h)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(h)/.bun/bin", "\(h)/.npm-global/bin",

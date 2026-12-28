@@ -48,7 +48,7 @@ public enum LiveSessions {
 
     /// The command that reopens a session, safe for any folder name.
     public static func resumeCommand(_ s: SessionRecord) -> String {
-        func q(_ x: String) -> String { "'" + x.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let q = Shell.quote
         let a = Account(provider: s.provider, directory: s.home)
         let env = a.isDefault ? "" : (s.provider == .claude ? "CLAUDE_CONFIG_DIR=" : "CODEX_HOME=") + q(s.home) + " "
         let cd = s.cwd.map { "cd \(q($0)) && " } ?? ""

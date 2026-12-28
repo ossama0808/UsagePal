@@ -4,7 +4,12 @@ import UsagePalCore
 
 final class KeyPanel: NSPanel {
     var takesKeyboard = true
+    var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { takesKeyboard }
+    // SwiftUI only sees Escape when one of its views has focus, so catch it here.
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .keyDown, e.keyCode == 53, let onEscape { onEscape() } else { super.sendEvent(e) }
+    }
 }
 
 /// Buttons on a card answer the first click even though the card never becomes the active window.
@@ -30,11 +35,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
 
-        panel = makePanel(PanelView(store: store, openSettings: { [weak self] in self?.showSettings() }, close: { [weak self] in self?.hide() }), key: true)
+        panel = makePanel(PanelView(store: store, openSettings: { [weak self] in self?.showSettings() }), key: true)
         panel.contentView?.layer?.cornerRadius = 12
         panel.contentView?.layer?.masksToBounds = true
         panel.title = "UsagePal"
         panel.delegate = self
+        panel.onEscape = { [weak self] in
+            guard let self else { return }
+            switch store.route {
+            case .account: store.route = .now
+            case .session: store.route = .sessions
+            default: hide()
+            }
+        }
         cards = makePanel(CardStack(store: store) { [weak self] r in self?.store.route = r; self?.show() }, key: false)
         cards.title = "UsagePal notices"
         cards.level = .statusBar

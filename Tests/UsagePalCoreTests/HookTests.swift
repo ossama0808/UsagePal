@@ -120,6 +120,8 @@ import Testing
         func d(_ j: String) -> String { PermissionRequest(provider: .claude, session: nil, cwd: nil, tool: "T", input: Data(j.utf8)).detail }
         #expect(d(#"{"command":"ls","dangerouslyDisableSandbox":true}"#) == "ls\ndangerouslyDisableSandbox: true")
         #expect(d(#"{"file_path":"/a","old_string":"x","new_string":"y"}"#) == "/a\nnew_string: y\nold_string: x")
+        #expect(d(#"{"command":"ls \u202E\u200B\r#"}"#) == #"ls \u{202E}\u{200B}\u{D}#"#)
+        #expect(d(#"{"command":"a","note":"x\ncommand: b"}"#) == "a\nnote: x\n    command: b")
         #expect(d(#"{"command":["sh","-c","rm it"]}"#) == "sh -c 'rm it'")
     }
     @Test func questionsRoundTrip() throws {
