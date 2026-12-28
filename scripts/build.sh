@@ -20,6 +20,8 @@ ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
 rm -rf "$APP/Contents/Frameworks/Sparkle.framework/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
 [ -f Resources/AppIcon.icns ] || { T="$(mktemp -d)"; swift scripts/icon.swift "$T/i.iconset"; iconutil -c icns "$T/i.iconset" -o Resources/AppIcon.icns; rm -rf "$T"; }
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+cp .build/checkouts/Sparkle/LICENSE "$APP/Contents/Resources/Sparkle-LICENSE.txt"
 
 P="$APP/Contents/Info.plist"
 cp Resources/Info.plist "$P"

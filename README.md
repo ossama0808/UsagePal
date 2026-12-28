@@ -23,6 +23,10 @@ No account, no server, no tracking. UsagePal reads the login Claude Code already
 
 UsagePal isn't made by or connected with Anthropic or OpenAI.
 
+## License
+
+MIT. See [LICENSE](LICENSE). Updates use [Sparkle](https://sparkle-project.org), under its own license.
+
 ## Build
 
     swift test                # tests
