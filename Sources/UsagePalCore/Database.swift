@@ -8,6 +8,12 @@ final class Database {
     struct Failure: Error, CustomStringConvertible { var description: String }
 
     init(path: String) throws {
+        // Holds prompt text, so only this user may read it. SQLite gives its -wal and -shm files the same mode.
+        let dir = (path as NSString).deletingLastPathComponent
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0, fchmod(fd, 0o600) == 0 else { throw Failure(description: "cannot create \(path)") }
+        close(fd)
         guard sqlite3_open(path, &db) == SQLITE_OK else { throw Failure(description: "cannot open \(path)") }
         sqlite3_busy_timeout(db, 3000)
         try exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")

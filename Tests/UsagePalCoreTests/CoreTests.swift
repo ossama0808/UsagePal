@@ -133,6 +133,16 @@ private func window(_ used: Double, elapsed: Double, of duration: Double = 18000
         #expect(u.models == ["gpt-6-astra": 220])
     }
 
+    @Test func databaseIsPrivate() async throws {
+        _ = try write("projects/x/S1.jsonl", prompt)
+        FileManager.default.createFile(atPath: dir + "/db", contents: nil, attributes: [.posixPermissions: 0o644])
+        let ix = try LogIndex(path: dir + "/db")
+        await ix.refresh([account])
+        for f in ["db", "db-wal", "db-shm"] {
+            #expect(try FileManager.default.attributesOfItem(atPath: dir + "/" + f)[.posixPermissions] as? Int == 0o600)
+        }
+    }
+
     @Test func archivedSessionReturnsWhenActive() async throws {
         let p = try write("projects/x/S1.jsonl", prompt)
         let ix = try LogIndex(path: dir + "/db")
