@@ -33,6 +33,7 @@ struct CardStack: View {
                         Button { store.dismiss(n.id) } label: { Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle()) }
                             .buttonStyle(.plain).foregroundStyle(Color.secondaryInk).accessibilityLabel("Dismiss").help("Dismiss")
                     }
+                    if !n.actions.isEmpty { HStack { ForEach(n.actions) { a in Button(a.title) { store.dismiss(n.id); a.run(store) } } }.padding(.leading, 28) }
                 }
             }
         }

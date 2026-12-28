@@ -160,6 +160,7 @@ enum Fmt {
             : d.timeIntervalSinceNow < 6 * 86400 && d > .now ? d.formatted(.dateTime.weekday(.abbreviated).hour().minute())
             : d.formatted(.dateTime.day().month(.abbreviated).hour().minute())
     }
+    static func hour(_ d: Date) -> String { d.formatted(.dateTime.hour()) }
     static func span(_ s: TimeInterval) -> String {
         let m = max(Int(s / 60), 0)
         if m < 1 { return "under a minute" }

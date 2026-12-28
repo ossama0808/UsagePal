@@ -3,18 +3,18 @@ import SwiftUI
 import UsagePalCore
 
 private enum Pane: String, CaseIterable {
-    case general, appearance, accounts, prompts, notices, privacy
+    case general, appearance, widget, accounts, prompts, notices, breaks, calendar, privacy
     var title: String { rawValue.capitalized }
     var symbol: String {
         switch self {
-        case .general: "gearshape"; case .appearance: "paintpalette"; case .accounts: "person.2"
+        case .general: "gearshape"; case .appearance: "paintpalette"; case .widget: "macwindow.on.rectangle"; case .breaks: "cup.and.saucer"; case .calendar: "calendar"; case .accounts: "person.2"
         case .prompts: "hand.raised"; case .notices: "bell"; case .privacy: "lock"
         }
     }
 }
 
 /// A settings page: each section is a card in the theme's colors. (The system's grouped form doesn't allow its cards to be recolored.)
-private struct Page<C: View>: View {
+struct Page<C: View>: View {
     @ViewBuilder var content: C
     var body: some View {
         ScrollView {
@@ -42,7 +42,7 @@ private struct Page<C: View>: View {
     }
 }
 
-private struct RowToggle: ToggleStyle {
+struct RowToggle: ToggleStyle {
     func makeBody(configuration c: Configuration) -> some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) { c.label }.accessibilityHidden(true)
@@ -52,12 +52,12 @@ private struct RowToggle: ToggleStyle {
     }
 }
 
-private struct Row: LabeledContentStyle {
-    func makeBody(configuration c: Configuration) -> some View { HStack(spacing: 16) { c.label; Spacer(minLength: 0); c.content } }
+struct Row: LabeledContentStyle {
+    func makeBody(configuration c: Configuration) -> some View { HStack(spacing: 16) { VStack(alignment: .leading, spacing: 2) { c.label }; Spacer(minLength: 0); c.content } }
 }
 
 /// A row with a pop-up menu, drawn in the theme's colors.
-private struct Choice<T: Hashable>: View {
+struct Choice<T: Hashable>: View {
     var title: String
     @Binding var value: T
     var options: [(T, String)]
@@ -77,7 +77,7 @@ private struct Choice<T: Hashable>: View {
     }
 }
 
-private struct Footnote: ViewModifier {
+struct Footnote: ViewModifier {
     func body(content: Content) -> some View {
         content.font(.system(size: 12)).foregroundStyle(Color.secondaryInk).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -101,6 +101,9 @@ struct SettingsView: View {
                     case .general: general
                     case .appearance: AppearancePane()
                     case .accounts: AccountsPane(store: store)
+                    case .widget: WidgetPane(store: store)
+                    case .breaks: BreaksPane(store: store)
+                    case .calendar: CalendarPane(store: store)
                     case .prompts: prompts
                     case .notices: notices
                     case .privacy: privacy
@@ -143,12 +146,16 @@ struct SettingsView: View {
         Page {
             Choice("Show limits as", $store.showLeft, [(false, "Used"), (true, "Left")])
             Choice("Menu bar shows", $store.menuBarAccount,
-                   [("session", "Session limit"), ("auto", "The fullest limit")] + store.accounts.map { ($0.id, store.name($0)) } + [("none", "Icon only")])
-            ShortcutRow(store: store)
+                   [("session", "Session limit"), ("auto", "The fullest limit"), ("week", "This week, all accounts")] + store.accounts.map { ($0.id, store.name($0)) } + [("none", "Icon only")])
+            ShortcutRow(title: "Open UsagePal from anywhere", detail: "Works in every app.", shortcut: $store.shortcut, taken: store.shortcutTaken)
             LoginToggle()
             Toggle(isOn: $store.showBackground) {
                 Text("Show background sessions")
                 Text("Sessions started by plugins and scripts. Their usage always counts.").foregroundStyle(Color.secondaryInk)
+            }
+            Section("Sound") {
+                Toggle("When a card appears", isOn: $store.noticeSound)
+                Toggle("When a break starts and ends", isOn: $store.breakSound)
             }
             UpdatesSection(updates: updates, showNotes: showNotes)
         }
@@ -177,12 +184,16 @@ struct SettingsView: View {
 
     private var notices: some View {
         Page {
-            ForEach(NoticeKind.allCases) { k in
+            Toggle(isOn: $store.noticesOn) {
+                Text("Show notices")
+                Text("Cards over every app, as things happen.").foregroundStyle(Color.secondaryInk)
+            }
+            Section("Kinds") { ForEach(NoticeKind.allCases) { k in
                 Toggle(isOn: Binding(get: { !store.mutedNotices.contains(k.rawValue) }, set: { if $0 { store.mutedNotices.remove(k.rawValue) } else { store.mutedNotices.insert(k.rawValue) } })) {
                     Label(k.title, systemImage: k.symbol)
                     Text(k.detail).foregroundStyle(Color.secondaryInk)
                 }
-            }
+            } }.disabled(!store.noticesOn).opacity(store.noticesOn ? 1 : 0.5)
         }
     }
 
@@ -190,7 +201,8 @@ struct SettingsView: View {
         Page {
             Text("UsagePal has no account, no server and no tracking.")
             Text("It asks Anthropic for your Claude limits with the login Claude Code already saved. It never changes, renews or stores that login. Codex limits come from Codex itself.")
-            Text("Sessions, tokens and costs are read from logs on this Mac and kept in a file only you can open. It checks GitHub for updates.")
+            Text("Sessions, tokens and costs are read from logs on this Mac and kept in a file only you can open. It checks GitHub for updates, and the npm registry for new versions of Claude Code and Codex unless you turn off Tool updates in Notices.")
+            Text("Breaks use only the times your keyboard and mouse were in use today. Meetings are read from this Mac's calendars if you connect them. Neither leaves this Mac.")
             Button("Show UsagePal's files in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: AppFiles.directory)) }
         }
     }

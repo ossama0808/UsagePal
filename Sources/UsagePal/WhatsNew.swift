@@ -97,7 +97,7 @@ struct WhatsNewView: View {
     }
 }
 
-private struct Wave: Shape {
+struct Wave: Shape {
     var phase: Double
     var height: CGFloat
     func path(in r: CGRect) -> Path {

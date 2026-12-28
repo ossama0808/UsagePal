@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var cards: KeyPanel!
     private var settings: NSWindow?
     private var whatsNew: NSWindow?
+    private var widget: WidgetPanel?
+    private var breakWindows: [KeyPanel] = []
     var previousVersion: String?
     private var clickMonitor: Any?
     private var closedAt = Date.distantPast
@@ -56,11 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         observeMode()
         observeMenuBar()
         observeCards()
+        observeWidget()
+        observeBreak()
         if CommandLine.arguments.contains("--open") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.show() } }
         if CommandLine.arguments.contains("--settings") { showSettings() }
         if CommandLine.arguments.contains("--whatsnew") { showWhatsNew(after: "0") }
         if !store.demo {
             observeShortcut()
+            observeJoinShortcut()
             if let p = previousVersion, p != WhatsNew.current { showWhatsNew(after: p) }
             UserDefaults.standard.set(WhatsNew.current, forKey: "lastVersion")
         }
@@ -68,7 +73,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func observeShortcut() {
         let s = withObservationTracking { store.shortcut } onChange: { [weak self] in Task { @MainActor in self?.observeShortcut() } }
-        store.shortcutTaken = !HotKey.set(s) { [weak self] in self?.toggle() }
+        store.shortcutTaken = !HotKey.set(1, s) { [weak self] in self?.toggle() }
+    }
+    private func observeJoinShortcut() {
+        let (s, on) = withObservationTracking { (store.joinShortcut, store.calendarOn) } onChange: { [weak self] in Task { @MainActor in self?.observeJoinShortcut() } }
+        store.joinShortcutTaken = !HotKey.set(2, on ? s : nil) { [weak self] in self?.store.joinCurrent() }
+    }
+
+    // MARK: Desktop widget and break screen
+
+    private func observeWidget() {
+        let on = withObservationTracking { store.widgetOn } onChange: { [weak self] in Task { @MainActor in self?.observeWidget() } }
+        guard on else { widget?.close(); widget = nil; return }
+        guard widget == nil else { return }
+        let p = WidgetPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.title = "UsagePal widget"
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1) // above the icons so it can be dragged, below every normal window
+        p.hidesOnDeactivate = false
+        p.isReleasedWhenClosed = false
+        p.isMovableByWindowBackground = true
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        p.contentView = FirstClickHost(rootView: WidgetView(store: store))
+        p.onClick = { [weak self] in self?.show() }
+        p.appearance = Look.shared.mode.appearance
+        let screen = NSScreen.main?.visibleFrame ?? .zero
+        fit(p)
+        p.setFrameTopLeftPoint(NSPoint(x: screen.minX + 20, y: screen.maxY - 20))
+        if !store.demo, let s = UserDefaults.standard.string(forKey: "widgetTopLeft") {
+            let t = NSPointFromString(s)
+            if NSScreen.screens.contains(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(NSPoint(x: t.x + 40, y: t.y - 20)) }) { p.setFrameTopLeftPoint(t) } // that screen may be gone
+        }
+        p.delegate = self
+        widget = p
+        p.orderFrontRegardless()
+        observeWidgetSize()
+    }
+    /// Its height follows what it shows; the top edge stays put.
+    private func observeWidgetSize() {
+        guard let w = widget else { return }
+        withObservationTracking { _ = (store.widgetSize, store.states.mapValues { "\($0.snapshot?.limits.count ?? 0)\($0.error != nil)" }, store.accounts, store.meetings.count, store.today.count, store.now) } onChange: { [weak self] in Task { @MainActor in self?.observeWidgetSize() } }
+        DispatchQueue.main.async { [weak self] in self?.fit(w) }
+    }
+    func windowDidMove(_ n: Notification) {
+        guard let w = widget, n.object as? NSWindow === w, !store.demo else { return }
+        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: w.frame.minX, y: w.frame.maxY)), forKey: "widgetTopLeft")
+    }
+
+    private func observeBreak() {
+        let on = withObservationTracking { store.breakEnds != nil && store.rest.coverScreen } onChange: { [weak self] in Task { @MainActor in self?.observeBreak() } }
+        guard on != !breakWindows.isEmpty else { return }
+        breakWindows.forEach { $0.close() }
+        breakWindows = []
+        guard on else { return }
+        hide()
+        for s in NSScreen.screens {
+            let p = makePanel(BreakScreen(store: store))
+            (p.contentView as? NSHostingView<BreakScreen>)?.sizingOptions = []
+            p.title = "UsagePal break"
+            p.level = .screenSaver
+            p.appearance = Look.shared.mode.appearance
+            p.onEscape = { [weak self] in self?.store.endBreak() }
+            breakWindows.append(p)
+            if store.demo { p.level = .normal; p.setFrame(NSRect(x: s.frame.minX, y: s.frame.minY, width: 960, height: 600), display: true); p.orderBack(nil); return } // for screenshots, without taking over the screen
+            p.setFrame(s.frame, display: true)
+            p.orderFrontRegardless()
+        }
+        breakWindows.first?.makeKey()
     }
 
     /// Shown once after an update, and from Settings.
@@ -127,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func applyMode() {
         let a = Look.shared.mode.appearance
-        for w in [panel, cards, settings, whatsNew] as [NSWindow?] { w?.appearance = a }
+        for w in [panel, cards, settings, whatsNew, widget] as [NSWindow?] { w?.appearance = a }
     }
 
     // MARK: Menu bar
@@ -187,7 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: Cards
 
     private func observeCards() {
-        withObservationTracking { _ = store.notices.map(\.id); _ = store.cardRequests.map(\.id) } onChange: { [weak self] in Task { @MainActor in self?.observeCards() } }
+        withObservationTracking { _ = store.notices.map(\.id); _ = store.cardRequests.map(\.id); _ = store.quiet } onChange: { [weak self] in Task { @MainActor in self?.observeCards() } }
         guard !(store.notices.isEmpty && store.cardRequests.isEmpty) else { cards.orderOut(nil); return }
         DispatchQueue.main.async { [self] in
             let appearing = !cards.isVisible
@@ -209,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
             w.isMovableByWindowBackground = true
-            w.setContentSize(NSSize(width: 740, height: 540))
+            w.setContentSize(NSSize(width: 760, height: 580))
             w.isReleasedWhenClosed = false
             w.delegate = self
             w.center()

@@ -188,6 +188,7 @@ struct NowView: View {
                     ForEach(live.prefix(6)) { SessionRow(store: store, session: $0) }
                 }
             }
+            DaySection(store: store)
             if !store.today.isEmpty {
                 let cost = store.today.reduce(Double?(0)) { t, d in t.flatMap { x in d.cost.map { x + $0 } } }
                 HStack {

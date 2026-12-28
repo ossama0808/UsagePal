@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import Observation
 import UsagePalCore
 
@@ -19,12 +20,13 @@ struct LiveSession: Identifiable, Hashable {
 enum Route: Hashable { case now, sessions, history, account(String), session(String) }
 
 enum NoticeKind: String, CaseIterable, Identifiable {
-    case runningLow, limitReached, continued, permission, question, turnFinished, sessionEnded
+    case runningLow, limitReached, continued, permission, question, turnFinished, sessionEnded, toolUpdate, rest, meeting
     var id: String { rawValue }
     var title: String {
         switch self {
         case .runningLow: "Running low"; case .limitReached: "Limit reached"; case .continued: "Continued after a reset"; case .permission: "Permission requests"
         case .question: "Questions"; case .turnFinished: "Turn finished"; case .sessionEnded: "Session ended"
+        case .toolUpdate: "Tool updates"; case .rest: "Break reminders"; case .meeting: "Meetings"
         }
     }
     var detail: String {
@@ -36,12 +38,16 @@ enum NoticeKind: String, CaseIterable, Identifiable {
         case .question: "A session asks you to choose."
         case .turnFinished: "A session has finished its work and waits for you."
         case .sessionEnded: "A session has closed."
+        case .toolUpdate: "Claude Code or Codex has a new version, or installed one."
+        case .rest: "Time to rest, eat or stop, on the schedule in Breaks."
+        case .meeting: "A meeting is about to start."
         }
     }
     var symbol: String {
         switch self {
         case .runningLow: "exclamationmark.triangle"; case .limitReached: "xmark.octagon"; case .continued: "play.circle"; case .permission: "hand.raised"
         case .question: "questionmark.bubble"; case .turnFinished: "checkmark.circle"; case .sessionEnded: "moon"
+        case .toolUpdate: "arrow.down.circle"; case .rest: "cup.and.saucer"; case .meeting: "calendar"
         }
     }
 }
@@ -52,6 +58,15 @@ struct Notice: Identifiable {
     var title: String
     var body: String
     var route: Route
+    var seconds = 9.0
+    var actions: [NoticeAction] = []
+}
+
+struct NoticeAction: Identifiable {
+    var id: String { title }
+    var title: String
+    var run: @MainActor (Store) -> Void
+    init(_ t: String, _ r: @escaping @MainActor (Store) -> Void) { title = t; run = r }
 }
 
 struct TrashUndo { var record: SessionRecord; var trashed: URL }
@@ -74,8 +89,8 @@ final class Store {
     var serverRunning = false
     var now = Date()
 
-    var showLeft = false { didSet { defaults.set(showLeft, forKey: "showLeft") } }
-    var menuBarAccount = "session" { didSet { defaults.set(menuBarAccount, forKey: "menuBarAccount") } }
+    var showLeft = false { didSet { keep(showLeft, "showLeft") } }
+    var menuBarAccount = "session" { didSet { keep(menuBarAccount, "menuBarAccount") } }
     var showBackground = false { didSet { defaults.set(showBackground, forKey: "showBackground"); Task { await reloadSessions() } } }
     var answerPrompts = false { didSet { if answerPrompts != oldValue { defaults.set(answerPrompts, forKey: "answerPrompts"); applyHooks() } } }
     var approvalOfferHidden = false { didSet { defaults.set(approvalOfferHidden, forKey: "approvalOfferHidden") } }
@@ -87,13 +102,40 @@ final class Store {
     @ObservationIgnored var lastResetCheck = Date.distantPast
     var mutedNotices: Set<String> = [] { didSet { save(mutedNotices, "mutedNotices") } }
 
+    var noticesOn = true { didSet { keep(noticesOn, "noticesOn") } }
+    var noticeSound = true { didSet { keep(noticeSound, "noticeSound") } }
+    var breakSound = true { didSet { keep(breakSound, "breakSound") } }
+
+    // The day: breaks, meetings, tool versions. See Day.swift.
+    var day = DayLog(start: DayLog.dayStart(.now))
+    var rest = RestSchedule() { didSet { save(rest, "rest") } }
+    var breakEnds: Date?
+    var held: [Notice] = []
+    var calendarOn = false { didSet { keep(calendarOn, "calendarOn") } }
+    var calendarAccess = EKAuthorizationStatus.notDetermined
+    var calendarChoice: [String: Bool] = [:] { didSet { save(calendarChoice, "calendarChoice") } }
+    var calendars: [CalendarInfo] = []
+    var meetings: [Meeting] = []
+    var joined: Meeting?
+    var quietInCalls = true { didSet { keep(quietInCalls, "quietInCalls") } }
+    var joinShortcut: Shortcut? = .join { didSet { if !demo { defaults.set((try? JSONEncoder().encode(joinShortcut)) ?? Data(), forKey: "joinShortcut") } } }
+    var joinShortcutTaken = false
+    @ObservationIgnored var calendarReadAt = Date.distantPast
+    @ObservationIgnored var reminded: Set<String> = []
+    @ObservationIgnored var toolVersions: [String: String] = [:] { didSet { save(toolVersions, "toolVersions") } }
+
+    var widgetOn = false { didSet { keep(widgetOn, "widgetOn") } }
+    var widgetSize = "full" { didSet { keep(widgetSize, "widgetSize") } }
+    var widgetSolid = false { didSet { keep(widgetSolid, "widgetSolid") } }
+    var week: [DayUsage] = []
+
     @ObservationIgnored let demo: Bool
     @ObservationIgnored private let defaults = UserDefaults.standard
     @ObservationIgnored private var index: LogIndex?
     @ObservationIgnored private var server: PermissionServer?
     @ObservationIgnored private var lastStatus: [String: LiveStatus] = [:]
     @ObservationIgnored private var lastPace: [String: PaceStatus] = [:]
-    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored var tasks: [Task<Void, Never>] = []
     private static let statesFile = AppFiles.directory + "/limits.json"
 
     init(demo: Bool = false) {
@@ -106,6 +148,18 @@ final class Store {
         mutedNotices = load("mutedNotices") ?? []
         autoContinue = load("autoContinue") ?? []
         if defaults.data(forKey: "shortcut") != nil { shortcut = load("shortcut") } // saved as empty when cleared
+        noticesOn = defaults.object(forKey: "noticesOn") as? Bool ?? true
+        noticeSound = defaults.object(forKey: "noticeSound") as? Bool ?? true
+        breakSound = defaults.object(forKey: "breakSound") as? Bool ?? true
+        rest = load("rest") ?? RestSchedule()
+        calendarOn = defaults.bool(forKey: "calendarOn")
+        calendarChoice = load("calendarChoice") ?? [:]
+        quietInCalls = defaults.object(forKey: "quietInCalls") as? Bool ?? true
+        if defaults.data(forKey: "joinShortcut") != nil { joinShortcut = load("joinShortcut") }
+        toolVersions = load("toolVersions") ?? [:]
+        widgetOn = defaults.bool(forKey: "widgetOn")
+        widgetSize = defaults.string(forKey: "widgetSize") ?? "full"
+        widgetSolid = defaults.bool(forKey: "widgetSolid")
         paused = load("paused") ?? []
         accounts = load("accounts") ?? Provider.allCases.map(Account.standard).filter { FileManager.default.fileExists(atPath: $0.directory) }
         if let d = FileManager.default.contents(atPath: Self.statesFile), let s = try? JSONDecoder().decode([String: AccountState].self, from: d) { states = s }
@@ -116,8 +170,10 @@ final class Store {
         answerPrompts = defaults.bool(forKey: "answerPrompts") // didSet doesn't run here, so apply below
         if answerPrompts { applyHooks() }
         run()
+        startDay()
     }
 
+    private func keep(_ v: Any, _ k: String) { if !demo { defaults.set(v, forKey: k) } }
     private func save<T: Encodable>(_ v: T, _ k: String) { if !demo { defaults.set(try? JSONEncoder().encode(v), forKey: k) } }
     private func load<T: Decodable>(_ k: String) -> T? { defaults.data(forKey: k).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
 
@@ -196,6 +252,7 @@ final class Store {
         now = .now
         if changed || !firstIndexDone {
             today = (try? await index.days(since: Calendar.current.startOfDay(for: now))) ?? []
+            week = await days(7)
             historyVersion += 1
         } else if let d = today.first?.day, d != Self.dayKey(now) { today = [] }
         await reloadSessions()
@@ -276,6 +333,13 @@ final class Store {
 
     /// The limit shown in the menu bar.
     var headline: (Account, LimitWindow)? {
+        if menuBarAccount == "week" {
+            let all = accounts.filter { !paused.contains($0.id) }.compactMap { a in states[a.id]?.snapshot?.weekly.map { (a, $0) } }.filter { Pace($0.1, now: now).status != .waitingForReset }
+            guard var l = all.first?.1 else { return nil }
+            l.usedPercent = all.reduce(0) { $0 + $1.1.usedPercent } / Double(all.count)
+            if all.count > 1 { l.name = "Weekly, average of all accounts" }
+            return (all[0].0, l)
+        }
         if menuBarAccount == "session" {
             let all = accounts.filter { !paused.contains($0.id) }.compactMap { a in states[a.id]?.snapshot?.headline(now: now).map { (a, $0) } }
                 .filter { Pace($0.1, now: now).status != .waitingForReset }
@@ -354,13 +418,20 @@ final class Store {
 
     // MARK: Notices
 
-    func post(_ k: NoticeKind, _ title: String, _ body: String, _ route: Route) {
-        guard !mutedNotices.contains(k.rawValue) else { return }
-        let n = Notice(kind: k, title: title, body: body, route: route)
+    func muted(_ k: NoticeKind) -> Bool { !noticesOn || mutedNotices.contains(k.rawValue) }
+    func chime(_ name: String) { if breakSound, !demo { NSSound(named: name)?.play() } }
+
+    func post(_ k: NoticeKind, _ title: String, _ body: String, _ route: Route, seconds: Double = 9, actions: [NoticeAction] = []) {
+        guard !muted(k) else { return }
+        let n = Notice(kind: k, title: title, body: body, route: route, seconds: seconds, actions: actions)
+        if quiet { held.append(n) } else { show(n) }
+    }
+    func show(_ n: Notice) {
+        if noticeSound, !demo { NSSound(named: "Pop")?.play() }
         notices.append(n)
         if notices.count > 4 { notices.removeFirst() }
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(9))
+            try? await Task.sleep(for: .seconds(n.seconds))
             self?.dismiss(n.id)
         }
     }
@@ -368,7 +439,7 @@ final class Store {
 
     /// Prompts shown as floating cards. Muted ones still wait in the panel.
     var cardRequests: [PermissionRequest] {
-        requests.filter { !mutedNotices.contains(($0.questions.isEmpty ? NoticeKind.permission : .question).rawValue) }
+        quiet ? [] : requests.filter { !muted($0.questions.isEmpty ? .permission : .question) }
     }
 
     // MARK: Session actions
@@ -462,6 +533,27 @@ final class Store {
             post(.turnFinished, "Upgrade dependencies", "Claude Code in shop is ready for you", .session("4"))
         }
         today = demoHistory(1)
+        week = demoHistory(7)
+        let c = Calendar.current, noon = c.date(bySettingHour: 15, minute: 40, second: 0, of: n)!
+        now = noon
+        day = DayLog(start: DayLog.dayStart(noon))
+        day.active = [(8, 10, 9, 25), (9, 33, 11, 10), (11, 32, 12, 40), (13, 30, 14, 5), (14, 12, 15, 40)].map { a, b, x, y in
+            .init(start: c.date(bySettingHour: a, minute: b, second: 0, of: n)!, end: c.date(bySettingHour: x, minute: y, second: 0, of: n)!) }
+        if let g = day.gaps.first(where: { $0.span.length > 2400 }) { day.label(g, "Meal") }
+        rest.on = true
+        calendarOn = true
+        calendarAccess = .fullAccess
+        calendars = [CalendarInfo(id: "1", title: "Work", account: "iCloud", color: 0x3A87E0, normallyOn: true), CalendarInfo(id: "2", title: "Family", account: "iCloud", color: 0xB04AC8, normallyOn: true),
+                     CalendarInfo(id: "3", title: "Holidays", account: "Other", color: 0x4AA564, normallyOn: false)]
+        meetings = [Meeting(id: "m", title: "Design review", start: noon + 1500, end: noon + 5100, link: URL(string: "https://meet.google.com/abc-defg-hij")), Meeting(id: "k", title: "Weekly planning", start: noon + 9000, end: noon + 10800, link: nil)]
+        if !CommandLine.arguments.contains("--day") { now = n; meetings = meetings.map { var m = $0; m.start = n + $0.start.timeIntervalSince(noon); m.end = n + $0.end.timeIntervalSince(noon); return m } }
+        if CommandLine.arguments.contains("--widget") { widgetOn = true }
+        if CommandLine.arguments.contains("--break") { breakEnds = n + 272 }
+        if CommandLine.arguments.contains("--rest") {
+            requests = []
+            show(Notice(kind: .rest, title: "Time for a short break", body: "1 h 31 min at the keyboard without one. One session is idle: give it something to do first.", route: .sessions, seconds: 120, actions: [NoticeAction("Take 5 min") { _ in }, NoticeAction("In 10 min") { _ in }]))
+            show(Notice(kind: .meeting, title: "Design review", body: "Starts at 4:05 PM", route: .now, seconds: 120, actions: [NoticeAction("Join") { _ in }]))
+        }
         firstIndexDone = true
         serverRunning = true
         if CommandLine.arguments.contains("--errors") {

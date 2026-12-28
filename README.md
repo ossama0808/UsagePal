@@ -6,6 +6,9 @@ A free Mac menu bar app that shows how much of your Claude Code and Codex limits
 - **Sessions:** every Claude Code and Codex session, live status, search, resume, archive and Trash with undo.
 - **After a limit:** continue a stopped session by itself when the limit resets, or hand it to the other tool with a summary you can edit first.
 - **What used it:** see which sessions, projects and models used each limit (an estimate).
+- **Desktop widget:** limits, today, 7 days and sessions on your desktop, in your theme.
+- **Breaks:** today's timeline, and optional reminders to rest, eat and stop.
+- **Calendar:** meeting reminders, one-click join, and quiet during calls. Reads the Mac's own calendars and never changes them.
 - **Shortcut:** ⌃⌥U opens it from any app. You can change it.
 - **Prompts:** answer permission requests and questions from a card. Off until you turn it on.
 - **History:** 7, 30 and 90 days of tokens and cost at API prices.
