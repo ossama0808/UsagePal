@@ -3,3 +3,4 @@ dist/
 .DS_Store
 *.pem
 *private_key*
+/key/
